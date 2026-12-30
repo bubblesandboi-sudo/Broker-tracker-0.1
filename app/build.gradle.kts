@@ -6,9 +6,33 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+
 android {
     namespace = "in.grainbroker.tracker"
     compileSdk = 35
+
+    defaultConfig {
+        applicationId = "in.grainbroker.tracker"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0"
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
 
     defaultConfig {
         applicationId = "in.grainbroker.tracker"
