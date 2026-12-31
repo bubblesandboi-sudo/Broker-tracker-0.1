@@ -143,6 +143,8 @@ abstract class BrokerDb : RoomDatabase() {
 
 data class BrandLineRecord(val brand: String, val bags: Int, val bagKg: Double, val ratePerKg: Double, val grain: String = "")
 
+private data class PendingDeleteConfirmation(val title: String, val message: String, val action: () -> Unit)
+
 private fun encodeBrandLines(lines: List<BrandLineRecord>): String = JSONArray().apply {
     lines.forEach { line ->
         put(JSONObject().put("brand", line.brand).put("bags", line.bags)
@@ -263,12 +265,19 @@ fun BrokerApp(dao: BrokerDao) {
     val hiddenSuggestions = remember {
         mutableStateListOf<String>().apply { addAll(suggestionPrefs.getStringSet("hidden", emptySet()).orEmpty()) }
     }
+    var pendingDeleteConfirmation by remember { mutableStateOf<PendingDeleteConfirmation?>(null) }
     val removeSuggestion: (String, String, String) -> Unit = { field, scopeKey, value ->
         val key = "$field|$scopeKey|$value"
-        if (key !in hiddenSuggestions) {
-            hiddenSuggestions.add(key)
-            suggestionPrefs.edit().putStringSet("hidden", hiddenSuggestions.toSet()).apply()
-        }
+        pendingDeleteConfirmation = PendingDeleteConfirmation(
+            title = "Remove $value from autofill?",
+            message = "This only hides this $field suggestion from autofill. Existing orders and business records will not be deleted.",
+            action = {
+                if (key !in hiddenSuggestions) {
+                    hiddenSuggestions.add(key)
+                    suggestionPrefs.edit().putStringSet("hidden", hiddenSuggestions.toSet()).apply()
+                }
+            }
+        )
     }
     fun addMasterEntry(field: String, scopeKey: String, value: String) {
         val clean = value.trim()
@@ -284,10 +293,17 @@ fun BrokerApp(dao: BrokerDao) {
         }
     }
     fun removeMasterEntry(entry: String) {
-        masterEntries.remove(entry)
-        if (entry !in hiddenSuggestions) hiddenSuggestions.add(entry)
-        suggestionPrefs.edit().putStringSet("hidden", hiddenSuggestions.toSet()).apply()
-        persistMasterEntries()
+        val name = entry.substringAfterLast("|")
+        pendingDeleteConfirmation = PendingDeleteConfirmation(
+            title = "Delete $name from master data?",
+            message = "This removes the saved master-data entry and hides it from autofill. Existing orders and payment records will remain unchanged.",
+            action = {
+                masterEntries.remove(entry)
+                if (entry !in hiddenSuggestions) hiddenSuggestions.add(entry)
+                suggestionPrefs.edit().putStringSet("hidden", hiddenSuggestions.toSet()).apply()
+                persistMasterEntries()
+            }
+        )
     }
     fun masterValues(field: String, scopeKey: String = "") = masterEntries.mapNotNull { entry ->
         val parts = entry.split("|", limit = 3)
@@ -473,6 +489,25 @@ fun BrokerApp(dao: BrokerDao) {
         OrderDetailDialog(order, dao, onDismiss = { selected = null },
             onEdit = { editing = it; selected = null },
             onDelete = { scope.launch { dao.deleteOrder(it); selected = null } })
+    }
+    pendingDeleteConfirmation?.let { confirmation ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteConfirmation = null },
+            title = { Text(confirmation.title) },
+            text = { Text(confirmation.message) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteConfirmation = null
+                        confirmation.action()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Confirm") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteConfirmation = null }) { Text("Cancel") }
+            }
+        )
     }
     }
 }
