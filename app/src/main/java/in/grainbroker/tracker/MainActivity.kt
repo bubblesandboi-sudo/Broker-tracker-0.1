@@ -34,7 +34,9 @@ data class OrderEntity(
     @ColumnInfo(name = "ratePerQuintal") val ratePerKg: Double,
     val deliveryStatus: String = "Pending",
     val notes: String = "",
-    val lastUpdated: String
+    val lastUpdated: String,
+    val millName: String = "",
+    val brandName: String = ""
 ) {
     val totalKg: Double get() = bags * bagKg
     val amount: Double get() = totalKg * ratePerKg
@@ -73,7 +75,7 @@ interface BrokerDao {
     suspend fun paidToMill(id: Long): Double
 }
 
-@Database(entities = [OrderEntity::class, PaymentEntity::class], version = 2, exportSchema = false)
+@Database(entities = [OrderEntity::class, PaymentEntity::class], version = 3, exportSchema = false)
 abstract class BrokerDb : RoomDatabase() {
     abstract fun dao(): BrokerDao
     companion object {
@@ -83,9 +85,16 @@ abstract class BrokerDb : RoomDatabase() {
                 db.execSQL("UPDATE orders SET ratePerQuintal = ratePerQuintal / 100.0")
             }
         }
+        private val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE orders ADD COLUMN millName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE orders ADD COLUMN brandName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("UPDATE orders SET millName = brandMill WHERE brandMill IS NOT NULL")
+            }
+        }
         @Volatile private var INSTANCE: BrokerDb? = null
         fun get(context: android.content.Context) = INSTANCE ?: synchronized(this) {
-            INSTANCE ?: Room.databaseBuilder(context.applicationContext, BrokerDb::class.java, "grain_broker.db").addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
+            INSTANCE ?: Room.databaseBuilder(context.applicationContext, BrokerDb::class.java, "grain_broker.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
         }
     }
 }
@@ -154,6 +163,9 @@ fun BrokerApp(dao: BrokerDao) {
     var tab by remember { mutableStateOf(0) }
     var darkMode by remember { mutableStateOf(context.getSharedPreferences("broker_settings", android.content.Context.MODE_PRIVATE).getBoolean("dark_mode", false)) }
     var showAdd by remember { mutableStateOf(false) }
+    var selectedMillForEntry by remember { mutableStateOf("") }
+    val millNames = orders.map { it.millName.ifBlank { it.brandMill } }.filter { it.isNotBlank() }.distinct().sorted()
+    val brandsByMill = orders.filter { it.millName.isNotBlank() && it.brandName.isNotBlank() }.groupBy { it.millName }.mapValues { it.value.map { order -> order.brandName }.distinct().sorted() }
     var selected by remember { mutableStateOf<OrderEntity?>(null) }
     var editing by remember { mutableStateOf<OrderEntity?>(null) }
     var search by remember { mutableStateOf("") }
@@ -175,13 +187,14 @@ fun BrokerApp(dao: BrokerDao) {
             )
         },
         floatingActionButton = {
-            if (tab == 1) FloatingActionButton(onClick = { showAdd = true }) { Icon(Icons.Default.Add, "Add order") }
+            if (tab == 1 || tab == 3) FloatingActionButton(onClick = { selectedMillForEntry = ""; showAdd = true }) { Icon(Icons.Default.Add, "Add order") }
         },
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Dashboard, null) }, label = { Text("Overview") })
                 NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.ReceiptLong, null) }, label = { Text("Orders") })
                 NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.AccountBalanceWallet, null) }, label = { Text("Payments") })
+                NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Default.Factory, null) }, label = { Text("Mills") })
             }
         }
     ) { pad ->
@@ -197,7 +210,8 @@ fun BrokerApp(dao: BrokerDao) {
                         }
                     }
                 }
-                else -> PaymentsScreen(orders, dao)
+                2 -> PaymentsScreen(orders, dao)
+                3 -> MillScreen(orders, onAddForMill = { mill -> selectedMillForEntry = mill; showAdd = true })
             }
         }
     }
@@ -205,14 +219,17 @@ fun BrokerApp(dao: BrokerDao) {
         onDismiss = { showAdd = false },
         customers = orders.map { it.customer }.distinct().sorted(),
         grains = orders.map { it.grain }.distinct().sorted(),
-        mills = orders.map { it.brandMill }.filter { it.isNotBlank() }.distinct().sorted(),
-        onSave = { order -> scope.launch { dao.insertOrder(order); showAdd = false } }
+        mills = millNames,
+        brandsByMill = brandsByMill,
+        presetMill = selectedMillForEntry,
+        onSave = { order -> scope.launch { dao.insertOrder(order); showAdd = false; selectedMillForEntry = "" } }
     )
     editing?.let { order ->
         AddOrderDialog(initialOrder = order,
             customers = orders.map { it.customer }.distinct().sorted(),
             grains = orders.map { it.grain }.distinct().sorted(),
-            mills = orders.map { it.brandMill }.filter { it.isNotBlank() }.distinct().sorted(),
+            mills = millNames,
+            brandsByMill = brandsByMill,
             onDismiss = { editing = null },
             onSave = { updated -> scope.launch { dao.updateOrder(updated); editing = null } })
     }
@@ -286,11 +303,13 @@ fun OrderCard(order: OrderEntity, dao: BrokerDao, onClick: () -> Unit) {
 }
 
 @Composable
-fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<String>, onDismiss: () -> Unit, onSave: (OrderEntity) -> Unit, initialOrder: OrderEntity? = null) {
+fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<String>, brandsByMill: Map<String, List<String>>, onDismiss: () -> Unit, onSave: (OrderEntity) -> Unit, initialOrder: OrderEntity? = null, presetMill: String = "") {
     var date by remember(initialOrder?.id) { mutableStateOf(initialOrder?.orderDate ?: today()) }
     var customer by remember(initialOrder?.id) { mutableStateOf(initialOrder?.customer ?: "") }
     var grain by remember(initialOrder?.id) { mutableStateOf(initialOrder?.grain ?: "") }
-    var mill by remember(initialOrder?.id) { mutableStateOf(initialOrder?.brandMill ?: "") }
+    var mill by remember(initialOrder?.id) { mutableStateOf(initialOrder?.millName?.ifBlank { initialOrder.brandMill } ?: presetMill) }
+    var brand by remember(initialOrder?.id) { mutableStateOf(initialOrder?.brandName ?: "") }
+    val availableBrands = brandsByMill[mill].orEmpty()
     var bags by remember(initialOrder?.id) { mutableStateOf(initialOrder?.bags?.toString() ?: "") }
     var bagKg by remember(initialOrder?.id) { mutableStateOf(initialOrder?.bagKg?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: "30") }
     var rate by remember(initialOrder?.id) { mutableStateOf(initialOrder?.ratePerKg?.toString() ?: "") }
@@ -302,14 +321,15 @@ fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<St
                 Field("Order date (YYYY-MM-DD)", date) { date = it }
                 SuggestionField("Customer name", customer, customers) { customer = it }
                 SuggestionField("Grain", grain, grains) { grain = it }
-                SuggestionField("Brand / mill", mill, mills) { mill = it }
+                SuggestionField("Mill", mill, mills) { mill = it; brand = "" }
+                SuggestionField("Brand", brand, availableBrands) { brand = it }
                 Field("Number of bags", bags) { bags = it }
                 Field("Bag weight in kg", bagKg) { bagKg = it }
                 Field("Rate per kg (₹)", rate) { rate = it }
                 Field("Notes", notes) { notes = it }
             }
         },
-        confirmButton = { TextButton(enabled = valid, onClick = { onSave((initialOrder ?: OrderEntity(orderDate=date, customer=customer.trim(), grain=grain.trim(), brandMill=mill.trim(), bags=bags.toInt(), bagKg=bagKg.toDouble(), ratePerKg=rate.toDouble(), notes=notes, lastUpdated=today())).copy(orderDate=date, customer=customer.trim(), grain=grain.trim(), brandMill=mill.trim(), bags=bags.toInt(), bagKg=bagKg.toDouble(), ratePerKg=rate.toDouble(), notes=notes, lastUpdated=today())) }) { Text(if (initialOrder == null) "Save order" else "Save changes") } },
+        confirmButton = { TextButton(enabled = valid, onClick = { onSave((initialOrder ?: OrderEntity(orderDate=date, customer=customer.trim(), grain=grain.trim(), brandMill=mill.trim(), bags=bags.toInt(), bagKg=bagKg.toDouble(), ratePerKg=rate.toDouble(), notes=notes, lastUpdated=today(), millName=mill.trim(), brandName=brand.trim())).copy(orderDate=date, customer=customer.trim(), grain=grain.trim(), brandMill=mill.trim(), bags=bags.toInt(), bagKg=bagKg.toDouble(), ratePerKg=rate.toDouble(), notes=notes, lastUpdated=today(), millName=mill.trim(), brandName=brand.trim())) }) { Text(if (initialOrder == null) "Save order" else "Save changes") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
@@ -413,6 +433,52 @@ fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit,
     }
 }
 
+@Composable
+fun MillScreen(orders: List<OrderEntity>, onAddForMill: (String) -> Unit) {
+    var subTab by remember { mutableIntStateOf(0) }
+    val mills = orders.map { it.millName.ifBlank { it.brandMill } }.filter { it.isNotBlank() }.distinct().sorted()
+    val pending = orders.filter { it.deliveryStatus == "Pending" }
+    Column(Modifier.fillMaxSize()) {
+        Text("Mill register", style = MaterialTheme.typography.headlineSmall)
+        TabRow(selectedTabIndex = subTab) {
+            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Mill orders") })
+            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Truck planning") })
+        }
+        if (subTab == 0) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+                items(mills, key = { it }) { mill ->
+                    val millOrders = orders.filter { (it.millName.ifBlank { it.brandMill }) == mill }
+                    val millPending = millOrders.filter { it.deliveryStatus == "Pending" }
+                    ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+                        Text(mill, style = MaterialTheme.typography.titleMedium)
+                        Text("${millOrders.size} total orders • ${millPending.size} pending")
+                        Text("Pending tonnage: " + "%.3f".format(Locale.US, millPending.sumOf { it.totalKg } / 1000.0) + " MT")
+                        Text("Brands: " + millOrders.map { it.brandName }.filter { it.isNotBlank() }.distinct().sorted().joinToString().ifBlank { "No brands recorded" }, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { onAddForMill(mill) }) { Text("Add order for this mill") }
+                    } }
+                }
+                if (mills.isEmpty()) item { Text("No mills recorded yet. Add an order and enter its mill name.") }
+            }
+        } else {
+            Text("Only Pending orders are included. Dispatched and Delivered orders are excluded.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+                items(mills, key = { it }) { mill ->
+                    val millPending = pending.filter { (it.millName.ifBlank { it.brandMill }) == mill }
+                    val kg = millPending.sumOf { it.totalKg }
+                    ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+                        Text(mill, style = MaterialTheme.typography.titleMedium)
+                        Text("%.3f".format(Locale.US, kg / 1000.0) + " MT pending", style = MaterialTheme.typography.headlineSmall)
+                        Text("${millPending.size} pending orders • ${millPending.sumOf { it.bags }} bags")
+                        HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                        millPending.forEach { order -> Text("#${order.id} • ${order.customer} • ${order.grain} • ${order.bags} bags × ${order.bagKg.toInt()} kg") }
+                        if (millPending.isEmpty()) Text("No pending orders for this mill.")
+                    } }
+                }
+                if (mills.isEmpty()) item { Text("No mill orders available for truck planning.") }
+            }
+        }
+    }
+}
 @Composable
 fun PaymentsScreen(orders: List<OrderEntity>, dao: BrokerDao) {
     var entries by remember { mutableStateOf(emptyList<PaymentEntity>()) }
