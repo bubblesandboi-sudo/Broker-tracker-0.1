@@ -244,6 +244,29 @@ fun BrokerApp(dao: BrokerDao) {
     val periodPayments = remember(allPayments, rangeStart, rangeEnd) { allPayments.filter { dateInRange(it.paymentDate, rangeStart, rangeEnd) } }
     var darkMode by remember { mutableStateOf(context.getSharedPreferences("broker_settings", android.content.Context.MODE_PRIVATE).getBoolean("dark_mode", false)) }
     val suggestionPrefs = remember { context.getSharedPreferences("broker_suggestions", android.content.Context.MODE_PRIVATE) }
+    val masterPrefs = remember { context.getSharedPreferences("broker_master_data", android.content.Context.MODE_PRIVATE) }
+    val masterEntries = remember {
+        mutableStateListOf<String>().apply { addAll(masterPrefs.getStringSet("entries", emptySet()).orEmpty()) }
+    }
+    fun persistMasterEntries() {
+        masterPrefs.edit().putStringSet("entries", masterEntries.toSet()).apply()
+    }
+    fun addMasterEntry(field: String, scopeKey: String, value: String) {
+        val clean = value.trim()
+        if (clean.isNotBlank()) {
+            val entry = "$field|$scopeKey|$clean"
+            if (entry !in masterEntries) masterEntries.add(entry)
+            persistMasterEntries()
+        }
+    }
+    fun removeMasterEntry(entry: String) {
+        masterEntries.remove(entry)
+        persistMasterEntries()
+    }
+    fun masterValues(field: String, scopeKey: String = "") = masterEntries.mapNotNull { entry ->
+        val parts = entry.split("|", limit = 3)
+        if (parts.size == 3 && parts[0] == field && parts[1] == scopeKey) parts[2] else null
+    }
     val hiddenSuggestions = remember {
         mutableStateListOf<String>().apply { addAll(suggestionPrefs.getStringSet("hidden", emptySet()).orEmpty()) }
     }
@@ -259,7 +282,7 @@ fun BrokerApp(dao: BrokerDao) {
     fun restoreOrderSuggestions(order: OrderEntity) {
         val keys = buildSet {
             add("Customer||" + order.customer)
-            add("Grain||" + order.grain)
+            order.grain.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { add("Grain||" + it) }
             val mill = order.millName.ifBlank { order.brandMill }
             add("Mill||" + mill)
             order.brandLines.forEach { add("Brand|" + mill + "|" + it.brand) }
@@ -268,6 +291,7 @@ fun BrokerApp(dao: BrokerDao) {
         suggestionPrefs.edit().putStringSet("hidden", hiddenSuggestions.toSet()).apply()
     }
     var showAdd by remember { mutableStateOf(false) }
+    var showMasterData by remember { mutableStateOf(false) }
     var selectedMillForEntry by remember { mutableStateOf("") }
     val millNames = remember(orders) { orders.map { it.millName.ifBlank { it.brandMill } }.filter { it.isNotBlank() }.distinct().sorted() }
     val brandsByMill = remember(orders) { orders.filter { it.millName.isNotBlank() }.groupBy { it.millName }.mapValues { entry -> entry.value.flatMap { it.brandLines }.map { it.brand }.filter { it.isNotBlank() }.distinct().sorted() } }
@@ -327,7 +351,7 @@ fun BrokerApp(dao: BrokerDao) {
                 tabStateHolder.SaveableStateProvider(tab) {
                     when (tab) {
                         0 -> Dashboard(periodOrders, periodPayments)
-                        1 -> OrdersScreen(periodOrders, receivedByOrder) { selected = it }
+                        1 -> OrdersScreen(periodOrders, receivedByOrder, onSelect = { selected = it }, onManageMasterData = { showMasterData = true })
                         2 -> PaymentsScreen(periodOrders, periodPayments)
                         3 -> MillScreen(periodOrders, dao, rangeStart, rangeEnd, onAddForMill = { mill -> selectedMillForEntry = mill; showAdd = true })
                     }
@@ -337,20 +361,33 @@ fun BrokerApp(dao: BrokerDao) {
     }
     if (showAdd) AddOrderDialog(
         onDismiss = { showAdd = false },
-        customers = visibleSuggestions("Customer", "", orders.map { it.customer }.distinct().sorted()),
-        grains = visibleSuggestions("Grain", "", orders.map { it.grain }.distinct().sorted()),
-        mills = visibleSuggestions("Mill", "", millNames),
-        brandsByMill = brandsByMill.mapValues { (mill, brands) -> visibleSuggestions("Brand", mill, brands) },
+        customers = visibleSuggestions("Customer", "", (orders.map { it.customer } + masterValues("Customer")).distinct().sorted()),
+        grains = visibleSuggestions("Grain", "", (orders.flatMap { it.grain.split(",").map(String::trim) } + masterValues("Grain")).filter { it.isNotBlank() }.distinct().sorted()),
+        mills = visibleSuggestions("Mill", "", (millNames + masterValues("Mill")).distinct().sorted()),
+        brandsByMill = (brandsByMill.keys + masterEntries.mapNotNull { it.split("|", limit = 3).takeIf { p -> p.size == 3 && p[0] == "Brand" }?.get(1) }).distinct().associateWith { mill ->
+            visibleSuggestions("Brand", mill, (brandsByMill[mill].orEmpty() + masterValues("Brand", mill)).distinct().sorted())
+        },
         onRemoveSuggestion = removeSuggestion,
         presetMill = selectedMillForEntry,
         onSave = { newOrders -> scope.launch { newOrders.firstOrNull()?.let { restoreOrderSuggestions(it); dao.insertOrder(it) }; showAdd = false; selectedMillForEntry = "" } }
     )
+    if (showMasterData) {
+        MasterDataDialog(
+            entries = masterEntries.toList(),
+            mills = (millNames + masterValues("Mill")).distinct().sorted(),
+            onAdd = ::addMasterEntry,
+            onRemove = ::removeMasterEntry,
+            onDismiss = { showMasterData = false }
+        )
+    }
     editing?.let { order ->
         AddOrderDialog(initialOrder = order,
-            customers = visibleSuggestions("Customer", "", orders.map { it.customer }.distinct().sorted()),
-            grains = visibleSuggestions("Grain", "", orders.map { it.grain }.distinct().sorted()),
-            mills = visibleSuggestions("Mill", "", millNames),
-            brandsByMill = brandsByMill.mapValues { (mill, brands) -> visibleSuggestions("Brand", mill, brands) },
+            customers = visibleSuggestions("Customer", "", (orders.map { it.customer } + masterValues("Customer")).distinct().sorted()),
+            grains = visibleSuggestions("Grain", "", (orders.flatMap { it.grain.split(",").map(String::trim) } + masterValues("Grain")).filter { it.isNotBlank() }.distinct().sorted()),
+            mills = visibleSuggestions("Mill", "", (millNames + masterValues("Mill")).distinct().sorted()),
+            brandsByMill = (brandsByMill.keys + masterEntries.mapNotNull { it.split("|", limit = 3).takeIf { p -> p.size == 3 && p[0] == "Brand" }?.get(1) }).distinct().associateWith { mill ->
+                visibleSuggestions("Brand", mill, (brandsByMill[mill].orEmpty() + masterValues("Brand", mill)).distinct().sorted())
+            },
             onRemoveSuggestion = removeSuggestion,
             onDismiss = { editing = null },
             onSave = { updatedOrders -> scope.launch { updatedOrders.firstOrNull()?.let { restoreOrderSuggestions(it); dao.updateOrder(it) }; editing = null } })
@@ -375,9 +412,11 @@ private data class OrderSearchEntry(
 fun OrdersScreen(
     orders: List<OrderEntity>,
     receivedByOrder: Map<Long, Double>,
-    onSelect: (OrderEntity) -> Unit
+    onSelect: (OrderEntity) -> Unit,
+    onManageMasterData: () -> Unit
 ) {
     var search by rememberSaveable { mutableStateOf("") }
+    var menuExpanded by remember { mutableStateOf(false) }
     val searchableOrders = remember(orders) {
         orders.map { order ->
             OrderSearchEntry(
@@ -398,13 +437,27 @@ fun OrdersScreen(
             .toList()
     }
     Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = search,
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = search,
             onValueChange = { search = it },
             label = { Text("Search customer, grain or mill") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-        )
+                modifier = Modifier.weight(1f),
+                singleLine = true
+            )
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "Orders menu")
+                }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Manage customers, grains, mills & brands") },
+                        leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                        onClick = { menuExpanded = false; onManageMasterData() }
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(8.dp))
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -605,7 +658,13 @@ private data class BrandOrderLine(
 fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<String>, brandsByMill: Map<String, List<String>>, onRemoveSuggestion: (String, String, String) -> Unit, onDismiss: () -> Unit, onSave: (List<OrderEntity>) -> Unit, initialOrder: OrderEntity? = null, presetMill: String = "") {
     var date by remember(initialOrder?.id) { mutableStateOf(initialOrder?.orderDate ?: today()) }
     var customer by remember(initialOrder?.id) { mutableStateOf(initialOrder?.customer ?: "") }
-    var grain by remember(initialOrder?.id) { mutableStateOf(initialOrder?.grain ?: "") }
+    val selectedGrains = remember(initialOrder?.id) {
+        mutableStateListOf<String>().apply {
+            val saved = initialOrder?.grain.orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }
+            addAll(saved.distinct().ifEmpty { listOf("") })
+        }
+    }
+    var grainInput by remember(initialOrder?.id) { mutableStateOf("") }
     var mill by remember(initialOrder?.id) { mutableStateOf(initialOrder?.millName?.ifBlank { initialOrder.brandMill } ?: presetMill) }
     var notes by remember(initialOrder?.id) { mutableStateOf(initialOrder?.notes ?: "") }
     val lines = remember(initialOrder?.id) {
@@ -617,7 +676,8 @@ fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<St
                 it.ratePerKg.toString())) }
         }
     }
-    val valid = customer.isNotBlank() && grain.isNotBlank() && mill.isNotBlank() && lines.isNotEmpty() &&
+    val grainsReady = selectedGrains.any { it.isNotBlank() }
+    val valid = customer.isNotBlank() && grainsReady && mill.isNotBlank() && lines.isNotEmpty() &&
         lines.all { it.brand.isNotBlank() && (it.bags.toIntOrNull() ?: 0) > 0 &&
             (it.bagKg.toDoubleOrNull() ?: 0.0) > 0 && (it.rate.toDoubleOrNull() ?: -1.0) >= 0 }
 
@@ -626,7 +686,24 @@ fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<St
             Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
                 DateField("Order date", date) { date = it }
                 SuggestionField("Customer name", customer, customers, onRemove = { onRemoveSuggestion("Customer", "", it) }) { customer = it }
-                SuggestionField("Grain", grain, grains, onRemove = { onRemoveSuggestion("Grain", "", it) }) { grain = it }
+                Text("Grains in this order", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                selectedGrains.filter { it.isNotBlank() }.forEach { savedGrain ->
+                    InputChip(selected = true, onClick = { selectedGrains.remove(savedGrain) }, label = { Text(savedGrain) }, trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Remove grain") })
+                }
+                SuggestionField("Add a grain", grainInput, grains, onRemove = { onRemoveSuggestion("Grain", "", it) }) { typed ->
+                    grainInput = typed
+                    val match = grains.firstOrNull { it.equals(typed.trim(), ignoreCase = true) }
+                    if (match != null && selectedGrains.none { it.equals(match, ignoreCase = true) }) {
+                        selectedGrains.removeAll { it.isBlank() }
+                        selectedGrains.add(match)
+                        grainInput = ""
+                    }
+                }
+                OutlinedButton(
+                    enabled = grainInput.isNotBlank() && selectedGrains.none { it.equals(grainInput.trim(), ignoreCase = true) },
+                    onClick = { selectedGrains.removeAll { it.isBlank() }; selectedGrains.add(grainInput.trim()); grainInput = "" },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Add grain to order") }
                 SuggestionField("Mill", mill, mills, onRemove = { onRemoveSuggestion("Mill", "", it) }) {
                     mill = it
                     lines.indices.forEach { index -> lines[index] = lines[index].copy(brand = "") }
@@ -660,6 +737,7 @@ fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<St
         },
         confirmButton = {
             TextButton(enabled = valid, onClick = {
+                val grainValue = selectedGrains.filter { it.isNotBlank() }.distinct().joinToString(", ")
                 val detailLines = lines.map { BrandLineRecord(it.brand.trim(), it.bags.toInt(),
                     it.bagKg.toDouble(), it.rate.toDouble()) }
                 val totalBags = detailLines.sumOf { it.bags }
@@ -667,7 +745,7 @@ fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<St
                 val totalAmount = detailLines.sumOf { it.bags * it.bagKg * it.ratePerKg }
                 val primary = detailLines.first()
                 val base = initialOrder ?: OrderEntity(
-                    orderDate = date, customer = customer.trim(), grain = grain.trim(),
+                    orderDate = date, customer = customer.trim(), grain = grainValue,
                     brandMill = mill.trim(), bags = totalBags,
                     bagKg = if (totalBags > 0) totalKg / totalBags else primary.bagKg,
                     ratePerKg = if (totalKg > 0) totalAmount / totalKg else primary.ratePerKg,
@@ -675,7 +753,7 @@ fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<St
                     brandName = detailLines.joinToString(", ") { it.brand }
                 )
                 val saved = base.copy(
-                    orderDate = date, customer = customer.trim(), grain = grain.trim(),
+                    orderDate = date, customer = customer.trim(), grain = grainValue,
                     brandMill = mill.trim(), bags = totalBags,
                     bagKg = if (totalBags > 0) totalKg / totalBags else primary.bagKg,
                     ratePerKg = if (totalKg > 0) totalAmount / totalKg else primary.ratePerKg,
@@ -687,6 +765,80 @@ fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<St
             }) { Text(if (initialOrder == null) "Save order" else "Save changes") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MasterDataDialog(
+    entries: List<String>,
+    mills: List<String>,
+    onAdd: (String, String, String) -> Unit,
+    onRemove: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var category by remember { mutableStateOf("Customer") }
+    var scopeMill by remember { mutableStateOf(mills.firstOrNull().orEmpty()) }
+    var value by remember { mutableStateOf("") }
+    val categories = listOf("Customer", "Grain", "Mill", "Brand")
+    val scopeKey = if (category == "Brand") scopeMill else ""
+    val visible = remember(entries, category, scopeKey) {
+        entries.filter { entry ->
+            val parts = entry.split("|", limit = 3)
+            parts.size == 3 && parts[0] == category && parts[1] == scopeKey
+        }.sortedBy { it.substringAfterLast("|").lowercase(Locale.ROOT) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Manage master data") },
+        text = {
+            Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState())) {
+                Text("Add names here without creating an order. Removing a name only removes its saved suggestion; existing orders remain unchanged.", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(10.dp))
+                Text("Type", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    categories.forEach { item ->
+                        FilterChip(selected = category == item, onClick = { category = item; value = "" }, label = { Text(item) })
+                    }
+                }
+                if (category == "Brand") {
+                    if (mills.isNotEmpty()) {
+                        var expanded by remember { mutableStateOf(false) }
+                        ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
+                            OutlinedTextField(scopeMill, {}, readOnly = true, label = { Text("Mill") }, modifier = Modifier.fillMaxWidth().menuAnchor(),
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) })
+                            ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                mills.forEach { m -> DropdownMenuItem(text = { Text(m) }, onClick = { scopeMill = m; expanded = false }) }
+                            }
+                        }
+                    } else {
+                        Text("Add a mill first before adding its brands.", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                OutlinedTextField(value, { value = it }, label = { Text("New ${category.lowercase()} name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Button(
+                    enabled = value.isNotBlank() && (category != "Brand" || scopeMill.isNotBlank()),
+                    onClick = { onAdd(category, scopeKey, value); value = "" },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Add ${category.lowercase()}") }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text("Saved ${category.lowercase()} names (${visible.size})", style = MaterialTheme.typography.titleSmall)
+                if (visible.isEmpty()) Text("No saved names in this category.", style = MaterialTheme.typography.bodySmall)
+                visible.forEach { entry ->
+                    val name = entry.split("|", limit = 3).last()
+                    ListItem(
+                        headlineContent = { Text(name) },
+                        supportingContent = { if (category == "Brand") Text("Mill: $scopeMill") },
+                        trailingContent = {
+                            IconButton(onClick = { onRemove(entry) }) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove $name")
+                            }
+                        }
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
     )
 }
 
