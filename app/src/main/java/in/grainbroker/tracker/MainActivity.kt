@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -178,8 +179,11 @@ fun shareBrokerData(context: android.content.Context, orders: List<OrderEntity>,
     val received = payments.filter { it.partyType == "CUSTOMER_RECEIPT" }.sumOf { it.amount }
     val millPaid = payments.filter { it.partyType == "MILL_PAYMENT" }.sumOf { it.amount }
     val total = orders.sumOf { it.amount }
+    val paymentsByOrder = payments.groupBy { it.orderId }
     val outstanding = orders.sumOf { order ->
-        (order.amount - payments.filter { it.orderId == order.id && it.partyType == "CUSTOMER_RECEIPT" }.sumOf { it.amount }).coerceAtLeast(0.0)
+        val orderReceipts = paymentsByOrder[order.id].orEmpty()
+            .asSequence().filter { it.partyType == "CUSTOMER_RECEIPT" }.sumOf { it.amount }
+        (order.amount - orderReceipts).coerceAtLeast(0.0)
     }
     val report = buildString {
         appendLine("GRAIN BROKER BUSINESS REPORT")
@@ -204,7 +208,7 @@ fun shareBrokerData(context: android.content.Context, orders: List<OrderEntity>,
             appendLine("Amount: ${money(order.amount)}")
             appendLine("Delivery: ${order.deliveryStatus}")
             if (order.notes.isNotBlank()) appendLine("Notes: ${order.notes}")
-            val orderPayments = payments.filter { it.orderId == order.id }.sortedBy { it.paymentDate }
+            val orderPayments = paymentsByOrder[order.id].orEmpty().sortedBy { it.paymentDate }
             if (orderPayments.isNotEmpty()) {
                 appendLine("Payments:")
                 orderPayments.forEach { p -> appendLine("  ${p.paymentDate} | ${p.partyType.replace("_", " ")} | ${money(p.amount)} | ${p.method}") }
@@ -276,9 +280,7 @@ fun BrokerApp(dao: BrokerDao) {
     }
     var selected by remember { mutableStateOf<OrderEntity?>(null) }
     var editing by remember { mutableStateOf<OrderEntity?>(null) }
-    var search by remember { mutableStateOf("") }
 
-    val filtered = remember(search, orders) { orders.filter { search.isBlank() || it.customer.contains(search, true) || it.grain.contains(search, true) || it.brandMill.contains(search, true) } }
     val baseColors = if (darkMode) darkColorScheme() else lightColorScheme()
     val polishedColors = baseColors.copy(
         primary = if (darkMode) androidx.compose.ui.graphics.Color(0xFFB7C8D8) else androidx.compose.ui.graphics.Color(0xFF334E68),
@@ -324,20 +326,13 @@ fun BrokerApp(dao: BrokerDao) {
         Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
             PeriodFilter(periodPreset, { periodPreset = it }, customStart, { customStart = it }, customEnd, { customEnd = it })
             Spacer(Modifier.height(8.dp))
-            when (tab) {
-                0 -> Dashboard(periodOrders, periodPayments)
-                1 -> {
-                    OutlinedTextField(search, { search = it }, label = { Text("Search customer, grain or mill") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    Spacer(Modifier.height(8.dp))
-                    val periodFilteredOrders = remember(search, periodOrders) {
-                        periodOrders.filter { search.isBlank() || it.customer.contains(search, true) || it.grain.contains(search, true) || it.brandMill.contains(search, true) }
-                    }
-                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(periodFilteredOrders, key = { it.id }) { order -> OrderCard(order, receivedByOrder[order.id] ?: 0.0) { selected = order } }
-                    }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (tab) {
+                    0 -> Dashboard(periodOrders, periodPayments)
+                    1 -> OrdersScreen(periodOrders, receivedByOrder) { selected = it }
+                    2 -> PaymentsScreen(periodOrders, periodPayments)
+                    3 -> MillScreen(periodOrders, dao, rangeStart, rangeEnd, onAddForMill = { mill -> selectedMillForEntry = mill; showAdd = true })
                 }
-                2 -> PaymentsScreen(periodOrders, periodPayments)
-                3 -> MillScreen(periodOrders, dao, rangeStart, rangeEnd, onAddForMill = { mill -> selectedMillForEntry = mill; showAdd = true })
             }
         }
     }
@@ -366,6 +361,43 @@ fun BrokerApp(dao: BrokerDao) {
             onEdit = { editing = it; selected = null },
             onDelete = { scope.launch { dao.deleteOrder(it); selected = null } })
     }
+    }
+}
+
+@Composable
+fun OrdersScreen(
+    orders: List<OrderEntity>,
+    receivedByOrder: Map<Long, Double>,
+    onSelect: (OrderEntity) -> Unit
+) {
+    var search by rememberSaveable { mutableStateOf("") }
+    val filteredOrders = remember(search, orders) {
+        orders.filter {
+            search.isBlank() ||
+                it.customer.contains(search, true) ||
+                it.grain.contains(search, true) ||
+                it.brandMill.contains(search, true) ||
+                it.millName.contains(search, true) ||
+                it.brandName.contains(search, true)
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            label = { Text("Search customer, grain or mill") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(filteredOrders, key = { it.id }) { order ->
+                OrderCard(order, receivedByOrder[order.id] ?: 0.0) { onSelect(order) }
+            }
+        }
     }
 }
 
@@ -760,7 +792,14 @@ fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, rangeStart: String?, r
     var subTab by remember { mutableIntStateOf(0) }
     val ordersByMill = remember(orders) { orders.filter { it.millName.isNotBlank() || it.brandMill.isNotBlank() }.groupBy { it.millName.ifBlank { it.brandMill } } }
     val mills = remember(ordersByMill) { ordersByMill.keys.sorted() }
-    val pending = remember(orders) { orders.filter { it.deliveryStatus == "Pending" } }
+    val pendingByMill = remember(ordersByMill) {
+        ordersByMill.mapValues { (_, rows) -> rows.filter { it.deliveryStatus == "Pending" } }
+    }
+    val brandNamesByMill = remember(ordersByMill) {
+        ordersByMill.mapValues { (_, rows) ->
+            rows.flatMap { it.brandLines }.map { it.brand }.filter { it.isNotBlank() }.distinct().sorted()
+        }
+    }
     val allDispatches by dao.observeTruckDispatches().collectAsState(initial = emptyList())
     val dispatches = remember(allDispatches, rangeStart, rangeEnd) { allDispatches.filter { dateInRange(it.dispatchDate, rangeStart, rangeEnd) } }
     Column(Modifier.fillMaxSize()) {
@@ -774,12 +813,12 @@ fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, rangeStart: String?, r
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
                 items(mills, key = { it }) { mill ->
                     val millOrders = ordersByMill[mill].orEmpty()
-                    val millPending = millOrders.filter { it.deliveryStatus == "Pending" }
+                    val millPending = pendingByMill[mill].orEmpty()
                     ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                         Text(mill, style = MaterialTheme.typography.titleMedium)
                         Text("${millOrders.size} total orders • ${millPending.size} pending")
                         Text("Pending tonnage: " + "%.3f".format(Locale.US, millPending.sumOf { it.totalKg } / 1000.0) + " MT")
-                        Text("Brands: " + millOrders.flatMap { it.brandLines }.map { it.brand }.filter { it.isNotBlank() }.distinct().sorted().joinToString().ifBlank { "No brands recorded" }, style = MaterialTheme.typography.bodySmall)
+                        Text("Brands: " + brandNamesByMill[mill].orEmpty().joinToString().ifBlank { "No brands recorded" }, style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = { onAddForMill(mill) }) { Text("Add order for this mill") }
                     } }
                 }
@@ -789,7 +828,7 @@ fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, rangeStart: String?, r
             Text("Only Pending orders are included. Dispatched and Delivered orders are excluded.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
                 items(mills, key = { it }) { mill ->
-                    val millPending = ordersByMill[mill].orEmpty().filter { it.deliveryStatus == "Pending" }
+                    val millPending = pendingByMill[mill].orEmpty()
                     val kg = millPending.sumOf { it.totalKg }
                     ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                         Text(mill, style = MaterialTheme.typography.titleMedium)
@@ -894,8 +933,10 @@ fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatc
             }
         }
         items(dispatches, key = { "dispatch-${it.id}" }) { dispatch ->
-            val ids = dispatch.orderIds.split(",").mapNotNull { it.toLongOrNull() }
-            val linked = remember(orders, dispatch.orderIds) { orders.filter { it.id in ids } }
+            val linked = remember(orders, dispatch.orderIds) {
+                val ids = dispatch.orderIds.split(",").mapNotNull { it.toLongOrNull() }.toHashSet()
+                orders.filter { it.id in ids }
+            }
             ElevatedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp)) {
                     Text(dispatch.truckPlate, style = MaterialTheme.typography.titleMedium)
@@ -922,8 +963,8 @@ fun Metric(label: String, value: String) {
 @Composable
 fun PaymentsScreen(orders: List<OrderEntity>, entries: List<PaymentEntity>) {
     val ordersById = remember(orders) { orders.associateBy { it.id } }
-    val received=entries.filter { it.partyType=="CUSTOMER_RECEIPT" }.sumOf { it.amount }
-    val paid=entries.filter { it.partyType=="MILL_PAYMENT" }.sumOf { it.amount }
+    val received = remember(entries) { entries.asSequence().filter { it.partyType == "CUSTOMER_RECEIPT" }.sumOf { it.amount } }
+    val paid = remember(entries) { entries.asSequence().filter { it.partyType == "MILL_PAYMENT" }.sumOf { it.amount } }
     Column(Modifier.fillMaxSize()) {
     Text("Payments", style = MaterialTheme.typography.headlineSmall)
     ElevatedCard(
