@@ -286,6 +286,16 @@ fun BrokerApp(dao: BrokerDao) {
     }
     fun visibleSuggestions(field: String, scopeKey: String, values: List<String>) =
         values.filter { "$field|$scopeKey|$it" !in hiddenSuggestions }
+    fun saveOrderMasterData(order: OrderEntity) {
+        val mill = order.millName.ifBlank { order.brandMill }.trim()
+        if (mill.isBlank()) return
+        order.brandLines.forEach { line ->
+            val grain = line.grain.ifBlank { order.grain }.trim()
+            val brand = line.brand.trim()
+            if (grain.isNotBlank()) addMasterEntry("Grain", mill, grain)
+            if (grain.isNotBlank() && brand.isNotBlank()) addMasterEntry("Brand", "$mill|$grain", brand)
+        }
+    }
     fun restoreOrderSuggestions(order: OrderEntity) {
         val keys = buildSet {
             add("Customer||" + order.customer)
@@ -396,7 +406,7 @@ fun BrokerApp(dao: BrokerDao) {
         },
         onRemoveSuggestion = removeSuggestion,
         presetMill = selectedMillForEntry,
-        onSave = { newOrders -> scope.launch { newOrders.firstOrNull()?.let { restoreOrderSuggestions(it); dao.insertOrder(it) }; showAdd = false; selectedMillForEntry = "" } }
+        onSave = { newOrders -> scope.launch { newOrders.firstOrNull()?.let { saveOrderMasterData(it); restoreOrderSuggestions(it); dao.insertOrder(it) }; showAdd = false; selectedMillForEntry = "" } }
     )
     if (showMasterData) {
         MasterDataDialog(
@@ -417,7 +427,7 @@ fun BrokerApp(dao: BrokerDao) {
             },
             onRemoveSuggestion = removeSuggestion,
             onDismiss = { editing = null },
-            onSave = { updatedOrders -> scope.launch { updatedOrders.firstOrNull()?.let { restoreOrderSuggestions(it); dao.updateOrder(it) }; editing = null } })
+            onSave = { updatedOrders -> scope.launch { updatedOrders.firstOrNull()?.let { saveOrderMasterData(it); restoreOrderSuggestions(it); dao.updateOrder(it) }; editing = null } })
     }
     selected?.let { order ->
         OrderDetailDialog(order, dao, onDismiss = { selected = null },
@@ -688,7 +698,9 @@ fun AddOrderDialog(customers: List<String>, mills: List<String>, brandsByMillGra
     var customer by remember(initialOrder?.id) { mutableStateOf(initialOrder?.customer ?: "") }
     var mill by remember(initialOrder?.id) { mutableStateOf(initialOrder?.millName?.ifBlank { initialOrder.brandMill } ?: presetMill) }
     var notes by remember(initialOrder?.id) { mutableStateOf(initialOrder?.notes ?: "") }
-    val grainNames = remember(brandsByMillGrain, mill) { brandsByMillGrain[mill].orEmpty().keys.sorted() }
+    val grainNames = remember(brandsByMillGrain, masterEntries, mill, hiddenSuggestions) {
+        visibleSuggestions("Grain", mill, (brandsByMillGrain[mill].orEmpty().keys + masterValues("Grain", mill)).distinct().sorted())
+    }
     val lines = remember(initialOrder?.id) {
         val existing = initialOrder?.brandLines.orEmpty()
         mutableStateListOf<BrandOrderLine>().apply {
@@ -740,7 +752,7 @@ fun AddOrderDialog(customers: List<String>, mills: List<String>, brandsByMillGra
                                 Icon(Icons.Default.RemoveCircleOutline, contentDescription = "Remove item")
                             }
                         }
-                        SuggestionField("Grain from $mill", line.grain, grainNames, onRemove = {}) { selectedGrain ->
+                        SuggestionField("Grain from $mill", line.grain, grainNames, onRemove = { onRemoveSuggestion("Grain", mill, it) }) { selectedGrain ->
                             lines[index] = lines[index].copy(grain = selectedGrain, brand = "")
                         }
                         SuggestionField("Brand for this grain", line.brand, brandsByMillGrain[mill]?.get(line.grain).orEmpty(),
