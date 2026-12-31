@@ -336,13 +336,30 @@ fun BrokerApp(dao: BrokerDao) {
     val masterGrainsByMill = remember(masterEntries) {
         masterEntries.mapNotNull { entry ->
             val parts = entry.split("|", limit = 3)
-            if (parts.size == 3 && parts[0] == "Grain" && parts[1].isNotBlank() && parts[2].isNotBlank()) parts[1] to parts[2] else null
+            if (parts.size == 3 && parts[0] == "Grain" && parts[1].isNotBlank() && parts[2].isNotBlank()) parts[1].trim() to parts[2].trim() else null
         }.groupBy({ it.first }, { it.second }).mapValues { it.value.distinct().sorted() }
     }
-    val grainsByMill = remember(availableBrandsByMillGrain, masterGrainsByMill) {
-        (availableBrandsByMillGrain.keys + masterGrainsByMill.keys).associateWith { mill ->
-            (availableBrandsByMillGrain[mill].orEmpty().keys + masterGrainsByMill[mill].orEmpty()).distinct().sorted()
+    // Keep grain registration independent of brand registration. A grain must be
+    // selectable even before its first brand has been added.
+    val orderGrainsByMill = remember(orders) {
+        orders.flatMap { order ->
+            val mill = order.millName.ifBlank { order.brandMill }.trim()
+            order.brandLines.map { line -> mill to line.grain.ifBlank { order.grain }.trim() }
+        }.filter { it.first.isNotBlank() && it.second.isNotBlank() }
+            .groupBy({ it.first }, { it.second })
+            .mapValues { (_, grains) -> grains.distinct().sorted() }
+    }
+    val grainsByMill = remember(availableBrandsByMillGrain, masterGrainsByMill, orderGrainsByMill) {
+        val allMills = availableBrandsByMillGrain.keys + masterGrainsByMill.keys + orderGrainsByMill.keys
+        allMills.associateWith { mill ->
+            (availableBrandsByMillGrain[mill].orEmpty().keys +
+                masterGrainsByMill[mill].orEmpty() +
+                orderGrainsByMill[mill].orEmpty()).distinct().sorted()
         }
+    }
+    val knownMills = remember(millNames, masterEntries, grainsByMill) {
+        (millNames + masterValues("Mill") + grainsByMill.keys).map { it.trim() }
+            .filter { it.isNotBlank() }.distinct().sorted()
     }
     val receivedByOrder = remember(periodPayments) {
         periodPayments.asSequence().filter { it.partyType == "CUSTOMER_RECEIPT" }
@@ -411,7 +428,7 @@ fun BrokerApp(dao: BrokerDao) {
     if (showAdd) AddOrderDialog(
         onDismiss = { showAdd = false },
         customers = visibleSuggestions("Customer", "", (orders.map { it.customer } + masterValues("Customer")).distinct().sorted()),
-        mills = visibleSuggestions("Mill", "", (millNames + masterValues("Mill")).distinct().sorted()),
+        mills = visibleSuggestions("Mill", "", knownMills),
         grainsByMill = grainsByMill.mapValues { (mill, grains) -> visibleSuggestions("Grain", mill, grains) },
         brandsByMillGrain = availableBrandsByMillGrain.mapValues { (mill, grainMap) ->
             grainMap.mapValues { (grain, brands) -> visibleSuggestions("Brand", "$mill|$grain", brands) }
@@ -423,7 +440,7 @@ fun BrokerApp(dao: BrokerDao) {
     if (showMasterData) {
         MasterDataDialog(
             entries = masterEntries.toList(),
-            mills = (millNames + masterValues("Mill")).distinct().sorted(),
+            mills = knownMills,
             brandsByMillGrain = availableBrandsByMillGrain,
             grainsByMill = grainsByMill,
             onAdd = ::addMasterEntry,
@@ -747,9 +764,11 @@ fun AddOrderDialog(customers: List<String>, mills: List<String>, grainsByMill: M
                         mill = selectedMill
                         lines.indices.forEach { index ->
                             val current = lines[index]
-                            val allowed = brandsByMillGrain[selectedMill].orEmpty()
-                            lines[index] = if (current.grain in allowed) current.copy(brand = current.brand.takeIf { it in allowed[current.grain].orEmpty() }.orEmpty())
-                            else current.copy(grain = "", brand = "")
+                            val allowedGrains = grainsByMill[selectedMill].orEmpty().toSet()
+                        val allowedBrands = brandsByMillGrain[selectedMill].orEmpty()
+                        lines[index] = if (current.grain in allowedGrains) {
+                            current.copy(brand = current.brand.takeIf { it in allowedBrands[current.grain].orEmpty() }.orEmpty())
+                        } else current.copy(grain = "", brand = "")
                         }
                     }
                 }
@@ -834,6 +853,11 @@ fun MasterDataDialog(
 ) {
     var category by remember { mutableStateOf("Customer") }
     var selectedMill by remember { mutableStateOf(mills.firstOrNull().orEmpty()) }
+    LaunchedEffect(mills) {
+        if (selectedMill.isBlank() || selectedMill !in mills) {
+            selectedMill = mills.firstOrNull().orEmpty()
+        }
+    }
     var scopeGrain by remember { mutableStateOf("") }
     var grainValue by remember { mutableStateOf("") }
     var value by remember { mutableStateOf("") }
@@ -1057,14 +1081,6 @@ fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, rangeStart: String?, r
             )
         }.sortedBy { it.name }
     }
-    val planningRows = remember(millSummaries) {
-        buildList {
-            millSummaries.forEach { summary ->
-                add(MillPlanningRow(summary))
-                summary.pendingOrders.forEach { add(MillPlanningRow(summary, it)) }
-            }
-        }
-    }
     val allDispatches by dao.observeTruckDispatches().collectAsState(initial = emptyList())
     val dispatches = remember(allDispatches, rangeStart, rangeEnd) { allDispatches.filter { dateInRange(it.dispatchDate, rangeStart, rangeEnd) } }
     Column(Modifier.fillMaxSize()) {
@@ -1090,17 +1106,15 @@ fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, rangeStart: String?, r
         } else if (subTab == 1) {
             Text("Only Pending orders are included. Dispatched and Delivered orders are excluded.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                items(planningRows, key = { row ->
-                    row.order?.let { "mill-order-${it.id}" } ?: "mill-header-${row.mill.name}"
-                }, contentType = { if (it.order == null) "mill-header" else "mill-order" }) { row ->
-                    val order = row.order
-                    if (order == null) {
+                millSummaries.forEach { summary ->
+                    item(key = "mill-header-${summary.name}", contentType = "mill-header") {
                         ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
-                            Text(row.mill.name, style = MaterialTheme.typography.titleMedium)
-                            Text("%.3f".format(Locale.US, row.mill.pendingKg / 1000.0) + " MT pending", style = MaterialTheme.typography.headlineSmall)
-                            Text("${row.mill.pendingOrders.size} pending orders • ${row.mill.pendingBags} bags")
+                            Text(summary.name, style = MaterialTheme.typography.titleMedium)
+                            Text("%.3f".format(Locale.US, summary.pendingKg / 1000.0) + " MT pending", style = MaterialTheme.typography.headlineSmall)
+                            Text("${summary.pendingOrders.size} pending orders • ${summary.pendingBags} bags")
                         } }
-                    } else {
+                    }
+                    items(summary.pendingOrders, key = { "mill-order-${it.id}" }, contentType = { "mill-order" }) { order ->
                         ListItem(
                             headlineContent = { Text("#${order.id} • ${order.customer}") },
                             supportingContent = { Text("${order.grain} • ${order.bags} bags × ${order.bagKg.toInt()} kg") }
