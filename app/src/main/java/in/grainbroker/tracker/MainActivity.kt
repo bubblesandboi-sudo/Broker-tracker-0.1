@@ -824,9 +824,23 @@ fun PaymentsScreen(orders: List<OrderEntity>, entries: List<PaymentEntity>) {
     val ordersById = remember(orders) { orders.associateBy { it.id } }
     val received=entries.filter { it.partyType=="CUSTOMER_RECEIPT" }.sumOf { it.amount }
     val paid=entries.filter { it.partyType=="MILL_PAYMENT" }.sumOf { it.amount }
-    Text("Payment summary", style=MaterialTheme.typography.headlineSmall)
-    Metric("Received from customers", money(received))
-    Metric("Paid to mills", money(paid))
+    Text("Payments", style = MaterialTheme.typography.headlineSmall)
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Payment status", style = MaterialTheme.typography.titleMedium)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Customer receipts", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(money(received), style = MaterialTheme.typography.titleSmall)
+            }
+            HorizontalDivider()
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Mill payments", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(money(paid), style = MaterialTheme.typography.titleSmall)
+            }
+        }
+    }
     Text("Transaction history", style=MaterialTheme.typography.titleMedium)
     LazyColumn {
         items(entries, key={it.id}) { p ->
