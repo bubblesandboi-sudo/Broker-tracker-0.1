@@ -1,5 +1,4 @@
-package in.grainbroker.tracker
-
+package com.grainbroker.tracker
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
