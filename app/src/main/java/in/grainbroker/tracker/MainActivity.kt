@@ -150,6 +150,26 @@ private fun decodeBrandLines(raw: String): List<BrandLineRecord> = try {
 } catch (_: Exception) { emptyList() }
 
 private fun today() = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+private fun dateFromMillis(millis: Long): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(millis))
+private fun millisFromDate(value: String): Long = (SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC"); isLenient = false }.parse(value)?.time) ?: System.currentTimeMillis()
+private fun dateInRange(value: String, start: String?, end: String?): Boolean = (start == null || value >= start) && (end == null || value <= end)
+private fun periodBounds(preset: String, customStart: String, customEnd: String): Pair<String?, String?> {
+    if (preset == "All time") return null to null
+    if (preset == "Custom range") return customStart to customEnd
+    val cal = Calendar.getInstance()
+    val end = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+    when (preset) {
+        "Last month" -> {
+            cal.set(Calendar.DAY_OF_MONTH, 1); cal.add(Calendar.DAY_OF_MONTH, -1)
+            val monthEnd = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+            cal.set(Calendar.DAY_OF_MONTH, 1)
+            return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time) to monthEnd
+        }
+        "Last 6 months" -> cal.add(Calendar.MONTH, -6)
+        "Last year" -> cal.add(Calendar.YEAR, -1)
+    }
+    return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time) to end
+}
 private fun money(v: Double) = "₹" + "%,.2f".format(Locale("en","IN"), v)
 
 fun shareBrokerData(context: android.content.Context, orders: List<OrderEntity>, payments: List<PaymentEntity>) {
@@ -213,6 +233,12 @@ fun BrokerApp(dao: BrokerDao) {
     val orders by dao.observeOrders().collectAsState(initial = emptyList())
     val allPayments by dao.observeAllPayments().collectAsState(initial = emptyList())
     var tab by remember { mutableStateOf(0) }
+    var periodPreset by remember { mutableStateOf("All time") }
+    var customStart by remember { mutableStateOf(today()) }
+    var customEnd by remember { mutableStateOf(today()) }
+    val (rangeStart, rangeEnd) = remember(periodPreset, customStart, customEnd) { periodBounds(periodPreset, customStart, customEnd) }
+    val periodOrders = remember(orders, rangeStart, rangeEnd) { orders.filter { dateInRange(it.orderDate, rangeStart, rangeEnd) } }
+    val periodPayments = remember(allPayments, rangeStart, rangeEnd) { allPayments.filter { dateInRange(it.paymentDate, rangeStart, rangeEnd) } }
     var darkMode by remember { mutableStateOf(context.getSharedPreferences("broker_settings", android.content.Context.MODE_PRIVATE).getBoolean("dark_mode", false)) }
     val suggestionPrefs = remember { context.getSharedPreferences("broker_suggestions", android.content.Context.MODE_PRIVATE) }
     val hiddenSuggestions = remember {
@@ -242,8 +268,8 @@ fun BrokerApp(dao: BrokerDao) {
     var selectedMillForEntry by remember { mutableStateOf("") }
     val millNames = remember(orders) { orders.map { it.millName.ifBlank { it.brandMill } }.filter { it.isNotBlank() }.distinct().sorted() }
     val brandsByMill = remember(orders) { orders.filter { it.millName.isNotBlank() }.groupBy { it.millName }.mapValues { entry -> entry.value.flatMap { it.brandLines }.map { it.brand }.filter { it.isNotBlank() }.distinct().sorted() } }
-    val receivedByOrder = remember(allPayments) {
-        allPayments.asSequence().filter { it.partyType == "CUSTOMER_RECEIPT" }
+    val receivedByOrder = remember(periodPayments) {
+        periodPayments.asSequence().filter { it.partyType == "CUSTOMER_RECEIPT" }
             .groupBy { it.orderId }.mapValues { (_, rows) -> rows.sumOf { it.amount } }
     }
     var selected by remember { mutableStateOf<OrderEntity?>(null) }
@@ -290,20 +316,23 @@ fun BrokerApp(dao: BrokerDao) {
             }
         }
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().padding(16.dp)) {
+        Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            PeriodFilter(periodPreset, { periodPreset = it }, customStart, { customStart = it }, customEnd, { customEnd = it })
+            Spacer(Modifier.height(8.dp))
             when (tab) {
-                0 -> Dashboard(orders, allPayments)
+                0 -> Dashboard(periodOrders, periodPayments)
                 1 -> {
                     OutlinedTextField(search, { search = it }, label = { Text("Search customer, grain or mill") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     Spacer(Modifier.height(8.dp))
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(filtered, key = { it.id }) { order ->
-                            OrderCard(order, receivedByOrder[order.id] ?: 0.0) { selected = order }
-                        }
+                    val periodFilteredOrders = remember(search, periodOrders) {
+                        periodOrders.filter { search.isBlank() || it.customer.contains(search, true) || it.grain.contains(search, true) || it.brandMill.contains(search, true) }
+                    }
+                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(periodFilteredOrders, key = { it.id }) { order -> OrderCard(order, receivedByOrder[order.id] ?: 0.0) { selected = order } }
                     }
                 }
-                2 -> PaymentsScreen(orders, allPayments)
-                3 -> MillScreen(orders, dao, onAddForMill = { mill -> selectedMillForEntry = mill; showAdd = true })
+                2 -> PaymentsScreen(periodOrders, periodPayments)
+                3 -> MillScreen(periodOrders, dao, rangeStart, rangeEnd, onAddForMill = { mill -> selectedMillForEntry = mill; showAdd = true })
             }
         }
     }
@@ -335,6 +364,39 @@ fun BrokerApp(dao: BrokerDao) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PeriodFilter(preset: String, onPresetChange: (String) -> Unit, startDate: String, onStartDateChange: (String) -> Unit, endDate: String, onEndDateChange: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Text("Displayed period", style = MaterialTheme.typography.labelLarge)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("All time", "Last month", "Last 6 months", "Last year", "Custom range").forEach { option ->
+                FilterChip(selected = preset == option, onClick = { onPresetChange(option) }, label = { Text(option) })
+            }
+        }
+        if (preset == "Custom range") {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) { DateField("From", startDate, onStartDateChange) }
+                Box(Modifier.weight(1f)) { DateField("To", endDate, onEndDateChange) }
+            }
+            if (startDate > endDate) Text("Start date must be on or before end date.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DateField(label: String, value: String, onValueChange: (String) -> Unit) {
+    var showPicker by remember { mutableStateOf(false) }
+    OutlinedTextField(value = value, onValueChange = {}, readOnly = true, label = { Text(label) },
+        trailingIcon = { IconButton(onClick = { showPicker = true }) { Icon(Icons.Default.CalendarMonth, contentDescription = "Choose $label") } },
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), singleLine = true)
+    if (showPicker) {
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = millisFromDate(value))
+        DatePickerDialog(onDismissRequest = { showPicker = false },
+            confirmButton = { TextButton(onClick = { pickerState.selectedDateMillis?.let { onValueChange(dateFromMillis(it)) }; showPicker = false }) { Text("Select") } },
+            dismissButton = { TextButton(onClick = { showPicker = false }) { Text("Cancel") } }) { DatePicker(state = pickerState) }
+    }
+}
 @Composable
 fun Dashboard(orders: List<OrderEntity>, payments: List<PaymentEntity>) {
     var selectedOverview by remember { mutableStateOf<String?>(null) }
@@ -486,6 +548,8 @@ private data class BrandOrderLine(
 )
 
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<String>, brandsByMill: Map<String, List<String>>, onRemoveSuggestion: (String, String, String) -> Unit, onDismiss: () -> Unit, onSave: (List<OrderEntity>) -> Unit, initialOrder: OrderEntity? = null, presetMill: String = "") {
     var date by remember(initialOrder?.id) { mutableStateOf(initialOrder?.orderDate ?: today()) }
     var customer by remember(initialOrder?.id) { mutableStateOf(initialOrder?.customer ?: "") }
@@ -508,7 +572,7 @@ fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<St
     AlertDialog(onDismissRequest = onDismiss, title = { Text(if (initialOrder == null) "New order" else "Edit order #${initialOrder.id}") },
         text = {
             Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
-                Field("Order date (YYYY-MM-DD)", date) { date = it }
+                DateField("Order date", date) { date = it }
                 SuggestionField("Customer name", customer, customers, onRemove = { onRemoveSuggestion("Customer", "", it) }) { customer = it }
                 SuggestionField("Grain", grain, grains, onRemove = { onRemoveSuggestion("Grain", "", it) }) { grain = it }
                 SuggestionField("Mill", mill, mills, onRemove = { onRemoveSuggestion("Mill", "", it) }) {
@@ -659,7 +723,7 @@ fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit,
                     }
                 }
                 Field("Amount (₹)", amount) { amount=it }
-                Field("Payment date (YYYY-MM-DD)", date) { date=it }
+                DateField("Payment date", date) { date=it }
                 Field("Method (Cash / UPI / Bank)", method) { method=it }
                 Field("Reference / note", note) { note=it }
                 Button(enabled=(amount.toDoubleOrNull() ?: 0.0)>0, onClick={
@@ -687,12 +751,13 @@ fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit,
 }
 
 @Composable
-fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, onAddForMill: (String) -> Unit) {
+fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, rangeStart: String?, rangeEnd: String?, onAddForMill: (String) -> Unit) {
     var subTab by remember { mutableIntStateOf(0) }
     val ordersByMill = remember(orders) { orders.filter { it.millName.isNotBlank() || it.brandMill.isNotBlank() }.groupBy { it.millName.ifBlank { it.brandMill } } }
     val mills = remember(ordersByMill) { ordersByMill.keys.sorted() }
     val pending = remember(orders) { orders.filter { it.deliveryStatus == "Pending" } }
-    val dispatches by dao.observeTruckDispatches().collectAsState(initial = emptyList())
+    val allDispatches by dao.observeTruckDispatches().collectAsState(initial = emptyList())
+    val dispatches = remember(allDispatches, rangeStart, rangeEnd) { allDispatches.filter { dateInRange(it.dispatchDate, rangeStart, rangeEnd) } }
     Column(Modifier.fillMaxSize()) {
         Text("Mill register", style = MaterialTheme.typography.headlineSmall)
         TabRow(selectedTabIndex = subTab) {
@@ -753,12 +818,13 @@ fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatc
         Text("Select orders already marked Dispatched, then record the truck and driver details.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
         Field("Truck licence plate", plate) { plate = it.uppercase(Locale.ROOT) }
         Field("Driver phone number", phone) { phone = it.filter { ch -> ch.isDigit() || ch == '+' } }
-        Field("Dispatch date (YYYY-MM-DD)", dispatchDate) { dispatchDate = it }
+        DateField("Dispatch date", dispatchDate) { dispatchDate = it }
         Text("Unassigned dispatched orders", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
         if (available.isEmpty()) {
             Text("No unassigned dispatched orders. Mark an order as Dispatched from its order details first.", style = MaterialTheme.typography.bodySmall)
         } else {
-            LazyColumn(Modifier.weight(1f, fill = false).heightIn(min = 300.dp, max = 400.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val unassignedHeight = (available.size * 76 + 16).coerceIn(180, 440).dp
+            LazyColumn(Modifier.fillMaxWidth().height(unassignedHeight), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(available, key = { it.id }) { order ->
                     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -824,6 +890,7 @@ fun PaymentsScreen(orders: List<OrderEntity>, entries: List<PaymentEntity>) {
     val ordersById = remember(orders) { orders.associateBy { it.id } }
     val received=entries.filter { it.partyType=="CUSTOMER_RECEIPT" }.sumOf { it.amount }
     val paid=entries.filter { it.partyType=="MILL_PAYMENT" }.sumOf { it.amount }
+    Column(Modifier.fillMaxSize()) {
     Text("Payments", style = MaterialTheme.typography.headlineSmall)
     ElevatedCard(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
@@ -842,7 +909,7 @@ fun PaymentsScreen(orders: List<OrderEntity>, entries: List<PaymentEntity>) {
         }
     }
     Text("Transaction history", style=MaterialTheme.typography.titleMedium)
-    LazyColumn {
+    LazyColumn(Modifier.weight(1f)) {
         items(entries, key={it.id}) { p ->
             val order=ordersById[p.orderId]
             ListItem(
@@ -851,5 +918,6 @@ fun PaymentsScreen(orders: List<OrderEntity>, entries: List<PaymentEntity>) {
             )
             HorizontalDivider()
         }
+    }
     }
 }
