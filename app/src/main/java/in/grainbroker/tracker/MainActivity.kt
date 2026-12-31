@@ -1,5 +1,6 @@
 package com.grainbroker.tracker
 import android.os.Bundle
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -10,7 +11,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.room.*
@@ -28,13 +32,13 @@ data class OrderEntity(
     val brandMill: String,
     val bags: Int,
     val bagKg: Double,
-    val ratePerQuintal: Double,
+    @ColumnInfo(name = "ratePerQuintal") val ratePerKg: Double,
     val deliveryStatus: String = "Pending",
     val notes: String = "",
     val lastUpdated: String
 ) {
     val totalKg: Double get() = bags * bagKg
-    val amount: Double get() = totalKg / 100.0 * ratePerQuintal
+    val amount: Double get() = totalKg * ratePerKg
 }
 
 @Entity(tableName = "payments", foreignKeys = [ForeignKey(entity = OrderEntity::class, parentColumns = ["id"], childColumns = ["orderId"], onDelete = ForeignKey.CASCADE)], indices = [Index("orderId")])
@@ -69,19 +73,68 @@ interface BrokerDao {
     suspend fun paidToMill(id: Long): Double
 }
 
-@Database(entities = [OrderEntity::class, PaymentEntity::class], version = 1, exportSchema = false)
+@Database(entities = [OrderEntity::class, PaymentEntity::class], version = 2, exportSchema = false)
 abstract class BrokerDb : RoomDatabase() {
     abstract fun dao(): BrokerDao
     companion object {
+        private val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                // Existing values were per quintal. Convert them to per kg without changing order totals.
+                db.execSQL("UPDATE orders SET ratePerQuintal = ratePerQuintal / 100.0")
+            }
+        }
         @Volatile private var INSTANCE: BrokerDb? = null
         fun get(context: android.content.Context) = INSTANCE ?: synchronized(this) {
-            INSTANCE ?: Room.databaseBuilder(context.applicationContext, BrokerDb::class.java, "grain_broker.db").build().also { INSTANCE = it }
+            INSTANCE ?: Room.databaseBuilder(context.applicationContext, BrokerDb::class.java, "grain_broker.db").addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
         }
     }
 }
 
 private fun today() = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 private fun money(v: Double) = "₹" + "%,.2f".format(Locale("en","IN"), v)
+
+fun shareBrokerData(context: android.content.Context, orders: List<OrderEntity>, payments: List<PaymentEntity>) {
+    val received = payments.filter { it.partyType == "CUSTOMER_RECEIPT" }.sumOf { it.amount }
+    val millPaid = payments.filter { it.partyType == "MILL_PAYMENT" }.sumOf { it.amount }
+    val total = orders.sumOf { it.amount }
+    val outstanding = orders.sumOf { order ->
+        (order.amount - payments.filter { it.orderId == order.id && it.partyType == "CUSTOMER_RECEIPT" }.sumOf { it.amount }).coerceAtLeast(0.0)
+    }
+    val report = buildString {
+        appendLine("GRAIN BROKER BUSINESS REPORT")
+        appendLine("Generated: ${today()}")
+        appendLine("--------------------------------")
+        appendLine("Orders: ${orders.size}")
+        appendLine("Total order value: ${money(total)}")
+        appendLine("Customer receipts: ${money(received)}")
+        appendLine("Customer outstanding: ${money(outstanding)}")
+        appendLine("Paid to mills: ${money(millPaid)}")
+        appendLine()
+        appendLine("ORDER REGISTER")
+        orders.sortedByDescending { it.orderDate }.forEach { order ->
+            appendLine("--------------------------------")
+            appendLine("Order #${order.id} | ${order.orderDate}")
+            appendLine("Customer: ${order.customer}")
+            appendLine("Grain: ${order.grain} | Mill/Brand: ${order.brandMill.ifBlank { "-" }}")
+            appendLine("Quantity: ${order.bags} bags x ${order.bagKg} kg = ${"%.2f".format(Locale.US, order.totalKg)} kg")
+            appendLine("Rate: ${money(order.ratePerKg)} per kg")
+            appendLine("Amount: ${money(order.amount)}")
+            appendLine("Delivery: ${order.deliveryStatus}")
+            if (order.notes.isNotBlank()) appendLine("Notes: ${order.notes}")
+            val orderPayments = payments.filter { it.orderId == order.id }.sortedBy { it.paymentDate }
+            if (orderPayments.isNotEmpty()) {
+                appendLine("Payments:")
+                orderPayments.forEach { p -> appendLine("  ${p.paymentDate} | ${p.partyType.replace("_", " ")} | ${money(p.amount)} | ${p.method}") }
+            }
+        }
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "Grain Broker Report - ${today()}")
+        putExtra(Intent.EXTRA_TEXT, report)
+    }
+    context.startActivity(Intent.createChooser(intent, "Share business data"))
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -95,7 +148,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun BrokerApp(dao: BrokerDao) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val orders by dao.observeOrders().collectAsState(initial = emptyList())
+    val allPayments by dao.observeAllPayments().collectAsState(initial = emptyList())
     var tab by remember { mutableStateOf(0) }
     var showAdd by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<OrderEntity?>(null) }
@@ -104,7 +159,14 @@ fun BrokerApp(dao: BrokerDao) {
     val filtered = orders.filter { search.isBlank() || it.customer.contains(search, true) || it.grain.contains(search, true) || it.brandMill.contains(search, true) }
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("Grain Broker Tracker") })
+            TopAppBar(
+                title = { Text("Grain Broker Tracker") },
+                actions = {
+                    IconButton(onClick = { shareBrokerData(context, orders, allPayments) }) {
+                        Icon(Icons.Default.Share, contentDescription = "Share business data")
+                    }
+                }
+            )
         },
         floatingActionButton = {
             if (tab == 1) FloatingActionButton(onClick = { showAdd = true }) { Icon(Icons.Default.Add, "Add order") }
@@ -135,6 +197,9 @@ fun BrokerApp(dao: BrokerDao) {
     }
     if (showAdd) AddOrderDialog(
         onDismiss = { showAdd = false },
+        customers = orders.map { it.customer }.distinct().sorted(),
+        grains = orders.map { it.grain }.distinct().sorted(),
+        mills = orders.map { it.brandMill }.filter { it.isNotBlank() }.distinct().sorted(),
         onSave = { order -> scope.launch { dao.insertOrder(order); showAdd = false } }
     )
     selected?.let { order ->
@@ -198,7 +263,7 @@ fun OrderCard(order: OrderEntity, dao: BrokerDao, onClick: () -> Unit) {
 }
 
 @Composable
-fun AddOrderDialog(onDismiss: () -> Unit, onSave: (OrderEntity) -> Unit) {
+fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<String>, onDismiss: () -> Unit, onSave: (OrderEntity) -> Unit) {
     var date by remember { mutableStateOf(today()) }
     var customer by remember { mutableStateOf("") }
     var grain by remember { mutableStateOf("") }
@@ -212,18 +277,43 @@ fun AddOrderDialog(onDismiss: () -> Unit, onSave: (OrderEntity) -> Unit) {
         text = {
             Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
                 Field("Order date (YYYY-MM-DD)", date) { date = it }
-                Field("Customer name", customer) { customer = it }
-                Field("Grain", grain) { grain = it }
-                Field("Brand / mill", mill) { mill = it }
+                SuggestionField("Customer name", customer, customers) { customer = it }
+                SuggestionField("Grain", grain, grains) { grain = it }
+                SuggestionField("Brand / mill", mill, mills) { mill = it }
                 Field("Number of bags", bags) { bags = it }
                 Field("Bag weight in kg", bagKg) { bagKg = it }
-                Field("Rate per quintal (₹)", rate) { rate = it }
+                Field("Rate per kg (₹)", rate) { rate = it }
                 Field("Notes", notes) { notes = it }
             }
         },
-        confirmButton = { TextButton(enabled = valid, onClick = { onSave(OrderEntity(orderDate=date, customer=customer.trim(), grain=grain.trim(), brandMill=mill.trim(), bags=bags.toInt(), bagKg=bagKg.toDouble(), ratePerQuintal=rate.toDouble(), notes=notes, lastUpdated=today())) }) { Text("Save order") } },
+        confirmButton = { TextButton(enabled = valid, onClick = { onSave(OrderEntity(orderDate=date, customer=customer.trim(), grain=grain.trim(), brandMill=mill.trim(), bags=bags.toInt(), bagKg=bagKg.toDouble(), ratePerKg=rate.toDouble(), notes=notes, lastUpdated=today())) }) { Text("Save order") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SuggestionField(label: String, value: String, suggestions: List<String>, change: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val matches = remember(value, suggestions) {
+        if (value.isBlank()) suggestions.take(8)
+        else suggestions.filter { it.contains(value.trim(), ignoreCase = true) }.take(8)
+    }
+    ExposedDropdownMenuBox(expanded = expanded && matches.isNotEmpty(), onExpandedChange = { expanded = it }) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { change(it); expanded = true },
+            label = { Text(label) },
+            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).menuAnchor(),
+            singleLine = true,
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && matches.isNotEmpty()) }
+        )
+        ExposedDropdownMenu(expanded = expanded && matches.isNotEmpty(), onDismissRequest = { expanded = false }) {
+            matches.forEach { option ->
+                DropdownMenuItem(text = { Text(option) }, onClick = { change(option); expanded = false })
+            }
+        }
+    }
 }
 
 @Composable
