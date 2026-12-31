@@ -371,66 +371,66 @@ fun Dashboard(orders: List<OrderEntity>, payments: List<PaymentEntity>) {
         }
         Spacer(Modifier.height(12.dp))
         Text("Recent orders", style = MaterialTheme.typography.titleMedium)
-        orders.take(5).forEach { Text("• \${it.customer} — \${it.grain}, \${it.bags} bags — \${it.orderDate}") }
+        orders.take(5).forEach { Text("• ${it.customer} — ${it.grain}, ${it.bags} bags — ${it.orderDate}") }
         Spacer(Modifier.height(12.dp))
     }
 
     selectedOverview?.let { section ->
         val details: List<String> = when (section) {
             "Orders recorded" -> buildList {
-                add("Total orders: \${orders.size}")
-                add("Pending: \${pending.size} • Dispatched: \${dispatched.size} • Delivered: \${delivered.size}")
-                add("Quantity: \${orders.sumOf { it.bags }} bags • \${"%.2f".format(Locale.US, totalKg / 1000.0)} MT")
-                add("Total order value: \${money(totalValue)}")
+                add("Total orders: ${orders.size}")
+                add("Pending: ${pending.size} • Dispatched: ${dispatched.size} • Delivered: ${delivered.size}")
+                add("Quantity: ${orders.sumOf { it.bags }} bags • ${"%.2f".format(Locale.US, totalKg / 1000.0)} MT")
+                add("Total order value: ${money(totalValue)}")
                 add("Recent orders:")
-                orders.take(8).forEach { add("#\${it.id} • \${it.customer} • \${it.grain} • \${it.bags} bags • \${it.deliveryStatus}") }
+                orders.take(8).forEach { add("#${it.id} • ${it.customer} • ${it.grain} • ${it.bags} bags • ${it.deliveryStatus}") }
             }
             "Total order value" -> listOf(
-                "Gross order value: \${money(totalValue)}",
-                "Pending value: \${money(pending.sumOf { it.amount })}",
-                "Dispatched value: \${money(dispatched.sumOf { it.amount })}",
-                "Delivered value: \${money(delivered.sumOf { it.amount })}",
-                "Total quantity: \${"%.2f".format(Locale.US, totalKg / 1000.0)} MT"
+                "Gross order value: ${money(totalValue)}",
+                "Pending value: ${money(pending.sumOf { it.amount })}",
+                "Dispatched value: ${money(dispatched.sumOf { it.amount })}",
+                "Delivered value: ${money(delivered.sumOf { it.amount })}",
+                "Total quantity: ${"%.2f".format(Locale.US, totalKg / 1000.0)} MT"
             )
             "Customer payments" -> buildList {
-                add("Total received: \${money(totalReceived)}")
-                add("Receipt entries: \${receipts.size}")
+                add("Total received: ${money(totalReceived)}")
+                add("Receipt entries: ${receipts.size}")
                 add("By customer:")
                 receipts.groupBy { it.partyName }.mapValues { (_, rows) -> rows.sumOf { it.amount } }
-                    .entries.sortedByDescending { it.value }.take(8).forEach { add("\${it.key}: \${money(it.value)}") }
+                    .entries.sortedByDescending { it.value }.take(8).forEach { add("${it.key}: ${money(it.value)}") }
             }
             "Customer outstanding" -> buildList {
-                add("Total outstanding: \${money(outstanding)}")
+                add("Total outstanding: ${money(outstanding)}")
                 add("Unpaid / partially paid orders:")
                 orders.map { it to (it.amount - (receivedByOrder[it.id] ?: 0.0)).coerceAtLeast(0.0) }
                     .filter { it.second > 0.0 }.sortedByDescending { it.second }.take(10)
-                    .forEach { (order, due) -> add("#\${order.id} • \${order.customer} • \${money(due)} due") }
+                    .forEach { (order, due) -> add("#${order.id} • ${order.customer} • ${money(due)} due") }
             }
             "Payments to mills" -> buildList {
-                add("Total paid to mills: \${money(totalMillPaid)}")
-                add("Payment entries: \${millPayments.size}")
+                add("Total paid to mills: ${money(totalMillPaid)}")
+                add("Payment entries: ${millPayments.size}")
                 add("By mill:")
                 millPayments.groupBy { it.partyName }.mapValues { (_, rows) -> rows.sumOf { it.amount } }
-                    .entries.sortedByDescending { it.value }.take(8).forEach { add("\${it.key}: \${money(it.value)}") }
+                    .entries.sortedByDescending { it.value }.take(8).forEach { add("${it.key}: ${money(it.value)}") }
             }
             "Awaiting dispatch", "Pending orders" -> buildList {
-                add("Pending orders: \${pending.size}")
-                add("Pending quantity: \${pending.sumOf { it.bags }} bags • \${"%.2f".format(Locale.US, pending.sumOf { it.totalKg } / 1000.0)} MT")
+                add("Pending orders: ${pending.size}")
+                add("Pending quantity: ${pending.sumOf { it.bags }} bags • ${"%.2f".format(Locale.US, pending.sumOf { it.totalKg } / 1000.0)} MT")
                 add("By mill:")
                 pending.groupBy { it.millName.ifBlank { it.brandMill }.ifBlank { "Mill not specified" } }
                     .entries.sortedByDescending { it.value.sumOf { order -> order.totalKg } }
-                    .forEach { (mill, rows) -> add("\$mill: \${rows.size} orders • \${"%.2f".format(Locale.US, rows.sumOf { it.totalKg } / 1000.0)} MT") }
+                    .forEach { (mill, rows) -> add("$mill: ${rows.size} orders • ${"%.2f".format(Locale.US, rows.sumOf { it.totalKg } / 1000.0)} MT") }
                 add("Orders:")
-                pending.take(12).forEach { add("#\${it.id} • \${it.customer} • \${it.grain} • \${it.bags} bags") }
+                pending.take(12).forEach { add("#${it.id} • ${it.customer} • ${it.grain} • ${it.bags} bags") }
             }
             "Dispatched orders" -> buildList {
-                add("Dispatched orders: \${dispatched.size}")
-                add("Dispatched quantity: \${dispatched.sumOf { it.bags }} bags • \${"%.2f".format(Locale.US, dispatched.sumOf { it.totalKg } / 1000.0)} MT")
+                add("Dispatched orders: ${dispatched.size}")
+                add("Dispatched quantity: ${dispatched.sumOf { it.bags }} bags • ${"%.2f".format(Locale.US, dispatched.sumOf { it.totalKg } / 1000.0)} MT")
                 add("By mill:")
                 dispatched.groupBy { it.millName.ifBlank { it.brandMill }.ifBlank { "Mill not specified" } }
-                    .forEach { (mill, rows) -> add("\$mill: \${rows.size} orders • \${"%.2f".format(Locale.US, rows.sumOf { it.totalKg } / 1000.0)} MT") }
+                    .forEach { (mill, rows) -> add("$mill: ${rows.size} orders • ${"%.2f".format(Locale.US, rows.sumOf { it.totalKg } / 1000.0)} MT") }
                 add("Orders:")
-                dispatched.take(12).forEach { add("#\${it.id} • \${it.customer} • \${it.grain} • \${it.bags} bags") }
+                dispatched.take(12).forEach { add("#${it.id} • ${it.customer} • ${it.grain} • ${it.bags} bags") }
             }
             else -> emptyList()
         }
