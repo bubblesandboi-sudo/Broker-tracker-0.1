@@ -35,8 +35,8 @@ data class OrderEntity(
     val deliveryStatus: String = "Pending",
     val notes: String = "",
     val lastUpdated: String,
-    val millName: String = "",
-    val brandName: String = ""
+    @ColumnInfo(defaultValue = "''") val millName: String = "",
+    @ColumnInfo(defaultValue = "''") val brandName: String = ""
 ) {
     val totalKg: Double get() = bags * bagKg
     val amount: Double get() = totalKg * ratePerKg
