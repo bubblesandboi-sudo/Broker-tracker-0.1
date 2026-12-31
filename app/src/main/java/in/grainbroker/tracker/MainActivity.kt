@@ -21,6 +21,8 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
+import org.json.JSONArray
+import org.json.JSONObject
 
 @Entity(tableName = "orders")
 data class OrderEntity(
@@ -36,10 +38,14 @@ data class OrderEntity(
     val notes: String = "",
     val lastUpdated: String,
     @ColumnInfo(defaultValue = "''") val millName: String = "",
-    @ColumnInfo(defaultValue = "''") val brandName: String = ""
+    @ColumnInfo(defaultValue = "''") val brandName: String = "",
+    @ColumnInfo(defaultValue = "''") val brandDetails: String = ""
 ) {
-    val totalKg: Double get() = bags * bagKg
-    val amount: Double get() = totalKg * ratePerKg
+    val brandLines: List<BrandLineRecord> get() = decodeBrandLines(brandDetails).ifEmpty {
+        listOf(BrandLineRecord(brandName, bags, bagKg, ratePerKg))
+    }
+    val totalKg: Double get() = brandLines.sumOf { it.bags * it.bagKg }
+    val amount: Double get() = brandLines.sumOf { it.bags * it.bagKg * it.ratePerKg }
 }
 
 @Entity(tableName = "payments", foreignKeys = [ForeignKey(entity = OrderEntity::class, parentColumns = ["id"], childColumns = ["orderId"], onDelete = ForeignKey.CASCADE)], indices = [Index("orderId")])
@@ -75,7 +81,7 @@ interface BrokerDao {
     suspend fun paidToMill(id: Long): Double
 }
 
-@Database(entities = [OrderEntity::class, PaymentEntity::class], version = 3, exportSchema = false)
+@Database(entities = [OrderEntity::class, PaymentEntity::class], version = 4, exportSchema = false)
 abstract class BrokerDb : RoomDatabase() {
     abstract fun dao(): BrokerDao
     companion object {
@@ -92,12 +98,35 @@ abstract class BrokerDb : RoomDatabase() {
                 db.execSQL("UPDATE orders SET millName = brandMill WHERE brandMill IS NOT NULL")
             }
         }
+        private val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE orders ADD COLUMN brandDetails TEXT NOT NULL DEFAULT ''")
+            }
+        }
         @Volatile private var INSTANCE: BrokerDb? = null
         fun get(context: android.content.Context) = INSTANCE ?: synchronized(this) {
-            INSTANCE ?: Room.databaseBuilder(context.applicationContext, BrokerDb::class.java, "grain_broker.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
+            INSTANCE ?: Room.databaseBuilder(context.applicationContext, BrokerDb::class.java, "grain_broker.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
         }
     }
 }
+
+data class BrandLineRecord(val brand: String, val bags: Int, val bagKg: Double, val ratePerKg: Double)
+
+private fun encodeBrandLines(lines: List<BrandLineRecord>): String = JSONArray().apply {
+    lines.forEach { line ->
+        put(JSONObject().put("brand", line.brand).put("bags", line.bags)
+            .put("bagKg", line.bagKg).put("ratePerKg", line.ratePerKg))
+    }
+}.toString()
+
+private fun decodeBrandLines(raw: String): List<BrandLineRecord> = try {
+    val array = JSONArray(raw)
+    (0 until array.length()).map { index ->
+        val item = array.getJSONObject(index)
+        BrandLineRecord(item.optString("brand"), item.optInt("bags"),
+            item.optDouble("bagKg", 30.0), item.optDouble("ratePerKg"))
+    }.filter { it.bags > 0 && it.bagKg > 0 }
+} catch (_: Exception) { emptyList() }
 
 private fun today() = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 private fun money(v: Double) = "₹" + "%,.2f".format(Locale("en","IN"), v)
@@ -124,9 +153,11 @@ fun shareBrokerData(context: android.content.Context, orders: List<OrderEntity>,
             appendLine("--------------------------------")
             appendLine("Order #${order.id} | ${order.orderDate}")
             appendLine("Customer: ${order.customer}")
-            appendLine("Grain: ${order.grain} | Mill: ${order.millName.ifBlank { order.brandMill.ifBlank { "-" } }} | Brand: ${order.brandName.ifBlank { "-" }}")
-            appendLine("Quantity: ${order.bags} bags x ${order.bagKg} kg = ${"%.2f".format(Locale.US, order.totalKg)} kg")
-            appendLine("Rate: ${money(order.ratePerKg)} per kg")
+            appendLine("Grain: ${order.grain} | Mill: ${order.millName.ifBlank { order.brandMill.ifBlank { "-" } }}")
+            order.brandLines.forEach { line ->
+                appendLine("  ${line.brand}: ${line.bags} bags x ${line.bagKg} kg @ ${money(line.ratePerKg)}/kg")
+            }
+            appendLine("Total quantity: ${order.bags} bags = ${"%.2f".format(Locale.US, order.totalKg)} kg")
             appendLine("Amount: ${money(order.amount)}")
             appendLine("Delivery: ${order.deliveryStatus}")
             if (order.notes.isNotBlank()) appendLine("Notes: ${order.notes}")
@@ -222,7 +253,7 @@ fun BrokerApp(dao: BrokerDao) {
         mills = millNames,
         brandsByMill = brandsByMill,
         presetMill = selectedMillForEntry,
-        onSave = { newOrders -> scope.launch { newOrders.forEach { dao.insertOrder(it) }; showAdd = false; selectedMillForEntry = "" } }
+        onSave = { newOrders -> scope.launch { newOrders.firstOrNull()?.let { dao.insertOrder(it) }; showAdd = false; selectedMillForEntry = "" } }
     )
     editing?.let { order ->
         AddOrderDialog(initialOrder = order,
@@ -291,8 +322,9 @@ fun OrderCard(order: OrderEntity, dao: BrokerDao, onClick: () -> Unit) {
                 Text("#${order.id}  ${order.customer}", style = MaterialTheme.typography.titleMedium)
                 Text(order.orderDate, style = MaterialTheme.typography.bodySmall)
             }
-            Text("${order.grain} • ${order.millName.ifBlank { order.brandMill.ifBlank { "No mill specified" } }} • ${order.brandName}")
-            Text("${order.bags} bags × ${order.bagKg.toInt()} kg  |  ${money(order.amount)}")
+            Text("${order.grain} • ${order.millName.ifBlank { order.brandMill.ifBlank { "No mill specified" } }}")
+            Text("Brands: " + order.brandLines.joinToString { "${it.brand} (${it.bags} bags)" })
+            Text("${order.bags} bags • ${"%.1f".format(Locale.US, order.totalKg)} kg  |  ${money(order.amount)}")
             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Text("Payment: " + when { received >= order.amount -> "Paid"; received > 0 -> "Partial"; else -> "Unpaid" })
                 Text("Delivery: ${order.deliveryStatus}")
@@ -317,14 +349,13 @@ fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<St
     var mill by remember(initialOrder?.id) { mutableStateOf(initialOrder?.millName?.ifBlank { initialOrder.brandMill } ?: presetMill) }
     var notes by remember(initialOrder?.id) { mutableStateOf(initialOrder?.notes ?: "") }
     val lines = remember(initialOrder?.id) {
-        mutableStateListOf(
-            BrandOrderLine(
-                brand = initialOrder?.brandName ?: "",
-                bags = initialOrder?.bags?.toString() ?: "",
-                bagKg = initialOrder?.bagKg?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: "30",
-                rate = initialOrder?.ratePerKg?.toString() ?: ""
-            )
-        )
+        val existing = initialOrder?.brandLines.orEmpty()
+        mutableStateListOf<BrandOrderLine>().apply {
+            if (existing.isEmpty()) add(BrandOrderLine())
+            else existing.forEach { add(BrandOrderLine(it.brand, it.bags.toString(),
+                if (it.bagKg % 1.0 == 0.0) it.bagKg.toInt().toString() else it.bagKg.toString(),
+                it.ratePerKg.toString())) }
+        }
     }
     val valid = customer.isNotBlank() && grain.isNotBlank() && mill.isNotBlank() && lines.isNotEmpty() &&
         lines.all { it.brand.isNotBlank() && (it.bags.toIntOrNull() ?: 0) > 0 &&
@@ -346,10 +377,8 @@ fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<St
                     Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Brand ${index + 1}", style = MaterialTheme.typography.labelLarge)
-                            if (lines.size > 1) {
-                                IconButton(onClick = { lines.removeAt(index) }) {
-                                    Icon(Icons.Default.RemoveCircleOutline, contentDescription = "Remove brand")
-                                }
+                            if (lines.size > 1) IconButton(onClick = { lines.removeAt(index) }) {
+                                Icon(Icons.Default.RemoveCircleOutline, contentDescription = "Remove brand")
                             }
                         }
                         SuggestionField("Brand", line.brand, brandsByMill[mill].orEmpty()) {
@@ -361,10 +390,7 @@ fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<St
                     }
                     if (index < lines.lastIndex) HorizontalDivider()
                 }
-                OutlinedButton(
-                    onClick = { lines.add(BrandOrderLine()) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                OutlinedButton(onClick = { lines.add(BrandOrderLine()) }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.Add, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
                     Text("Add another brand")
@@ -374,21 +400,30 @@ fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<St
         },
         confirmButton = {
             TextButton(enabled = valid, onClick = {
-                val saved = lines.map { line ->
-                    val base = initialOrder ?: OrderEntity(
-                        orderDate = date, customer = customer.trim(), grain = grain.trim(),
-                        brandMill = mill.trim(), bags = line.bags.toInt(), bagKg = line.bagKg.toDouble(),
-                        ratePerKg = line.rate.toDouble(), notes = notes, lastUpdated = today(),
-                        millName = mill.trim(), brandName = line.brand.trim()
-                    )
-                    base.copy(
-                        orderDate = date, customer = customer.trim(), grain = grain.trim(),
-                        brandMill = mill.trim(), bags = line.bags.toInt(), bagKg = line.bagKg.toDouble(),
-                        ratePerKg = line.rate.toDouble(), notes = notes, lastUpdated = today(),
-                        millName = mill.trim(), brandName = line.brand.trim()
-                    )
-                }
-                onSave(saved)
+                val detailLines = lines.map { BrandLineRecord(it.brand.trim(), it.bags.toInt(),
+                    it.bagKg.toDouble(), it.rate.toDouble()) }
+                val totalBags = detailLines.sumOf { it.bags }
+                val totalKg = detailLines.sumOf { it.bags * it.bagKg }
+                val totalAmount = detailLines.sumOf { it.bags * it.bagKg * it.ratePerKg }
+                val primary = detailLines.first()
+                val base = initialOrder ?: OrderEntity(
+                    orderDate = date, customer = customer.trim(), grain = grain.trim(),
+                    brandMill = mill.trim(), bags = totalBags,
+                    bagKg = if (totalBags > 0) totalKg / totalBags else primary.bagKg,
+                    ratePerKg = if (totalKg > 0) totalAmount / totalKg else primary.ratePerKg,
+                    notes = notes, lastUpdated = today(), millName = mill.trim(),
+                    brandName = detailLines.joinToString(", ") { it.brand }
+                )
+                val saved = base.copy(
+                    orderDate = date, customer = customer.trim(), grain = grain.trim(),
+                    brandMill = mill.trim(), bags = totalBags,
+                    bagKg = if (totalBags > 0) totalKg / totalBags else primary.bagKg,
+                    ratePerKg = if (totalKg > 0) totalAmount / totalKg else primary.ratePerKg,
+                    notes = notes, lastUpdated = today(), millName = mill.trim(),
+                    brandName = detailLines.joinToString(", ") { it.brand },
+                    brandDetails = encodeBrandLines(detailLines)
+                )
+                onSave(listOf(saved))
             }) { Text(if (initialOrder == null) "Save order" else "Save changes") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
@@ -441,7 +476,12 @@ fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit,
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Order #${order.id} • ${order.customer}") },
         text = {
             Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
-                Text("${order.grain} • ${order.bags} bags × ${order.bagKg} kg")
+                Text("${order.grain} • ${order.bags} bags • ${"%.1f".format(Locale.US, order.totalKg)} kg")
+                Text("Mill: ${order.millName.ifBlank { order.brandMill }}")
+                Text("Brand breakdown:")
+                order.brandLines.forEach { line ->
+                    Text("• ${line.brand}: ${line.bags} bags × ${line.bagKg} kg @ ${money(line.ratePerKg)}/kg")
+                }
                 Text("Order value: ${money(order.amount)}")
                 Text("Customer received: ${money(received)}")
                 Text("Customer balance: ${money((order.amount-received).coerceAtLeast(0.0))}")
@@ -514,7 +554,7 @@ fun MillScreen(orders: List<OrderEntity>, onAddForMill: (String) -> Unit) {
                         Text(mill, style = MaterialTheme.typography.titleMedium)
                         Text("${millOrders.size} total orders • ${millPending.size} pending")
                         Text("Pending tonnage: " + "%.3f".format(Locale.US, millPending.sumOf { it.totalKg } / 1000.0) + " MT")
-                        Text("Brands: " + millOrders.map { it.brandName }.filter { it.isNotBlank() }.distinct().sorted().joinToString().ifBlank { "No brands recorded" }, style = MaterialTheme.typography.bodySmall)
+                        Text("Brands: " + millOrders.flatMap { it.brandLines }.map { it.brand }.filter { it.isNotBlank() }.distinct().sorted().joinToString().ifBlank { "No brands recorded" }, style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = { onAddForMill(mill) }) { Text("Add order for this mill") }
                     } }
                 }
