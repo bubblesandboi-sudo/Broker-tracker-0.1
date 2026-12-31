@@ -251,22 +251,6 @@ fun BrokerApp(dao: BrokerDao) {
     fun persistMasterEntries() {
         masterPrefs.edit().putStringSet("entries", masterEntries.toSet()).apply()
     }
-    fun addMasterEntry(field: String, scopeKey: String, value: String) {
-        val clean = value.trim()
-        if (clean.isNotBlank()) {
-            val entry = "$field|$scopeKey|$clean"
-            if (entry !in masterEntries) masterEntries.add(entry)
-            persistMasterEntries()
-        }
-    }
-    fun removeMasterEntry(entry: String) {
-        masterEntries.remove(entry)
-        persistMasterEntries()
-    }
-    fun masterValues(field: String, scopeKey: String = "") = masterEntries.mapNotNull { entry ->
-        val parts = entry.split("|", limit = 3)
-        if (parts.size == 3 && parts[0] == field && parts[1] == scopeKey) parts[2] else null
-    }
     val hiddenSuggestions = remember {
         mutableStateListOf<String>().apply { addAll(suggestionPrefs.getStringSet("hidden", emptySet()).orEmpty()) }
     }
@@ -276,6 +260,26 @@ fun BrokerApp(dao: BrokerDao) {
             hiddenSuggestions.add(key)
             suggestionPrefs.edit().putStringSet("hidden", hiddenSuggestions.toSet()).apply()
         }
+    }
+    fun addMasterEntry(field: String, scopeKey: String, value: String) {
+        val clean = value.trim()
+        if (clean.isNotBlank()) {
+            val entry = "$field|$scopeKey|$clean"
+            if (entry !in masterEntries) masterEntries.add(entry)
+            hiddenSuggestions.remove(entry)
+            suggestionPrefs.edit().putStringSet("hidden", hiddenSuggestions.toSet()).apply()
+            persistMasterEntries()
+        }
+    }
+    fun removeMasterEntry(entry: String) {
+        masterEntries.remove(entry)
+        if (entry !in hiddenSuggestions) hiddenSuggestions.add(entry)
+        suggestionPrefs.edit().putStringSet("hidden", hiddenSuggestions.toSet()).apply()
+        persistMasterEntries()
+    }
+    fun masterValues(field: String, scopeKey: String = "") = masterEntries.mapNotNull { entry ->
+        val parts = entry.split("|", limit = 3)
+        if (parts.size == 3 && parts[0] == field && parts[1] == scopeKey) parts[2] else null
     }
     fun visibleSuggestions(field: String, scopeKey: String, values: List<String>) =
         values.filter { "$field|$scopeKey|$it" !in hiddenSuggestions }
