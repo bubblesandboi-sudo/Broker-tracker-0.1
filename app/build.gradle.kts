@@ -1,11 +1,9 @@
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.kapt")
     id("org.jetbrains.kotlin.plugin.compose")
 }
-
 
 android {
     namespace = "in.grainbroker.tracker"
@@ -33,17 +31,9 @@ kotlin {
     jvmToolchain(17)
 }
 
-
-    defaultConfig {
-        applicationId = "in.grainbroker.tracker"
-        minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
-    }
-
-    buildFeatures {
-        compose = true
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    kotlinOptions {
+        jvmTarget = "17"
     }
 }
 
@@ -62,6 +52,5 @@ dependencies {
 
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
-
     kapt("androidx.room:room-compiler:2.6.1")
 }
