@@ -41,9 +41,12 @@ data class OrderEntity(
     @ColumnInfo(defaultValue = "''") val brandName: String = "",
     @ColumnInfo(defaultValue = "''") val brandDetails: String = ""
 ) {
-    val brandLines: List<BrandLineRecord> get() = decodeBrandLines(brandDetails).ifEmpty {
-        listOf(BrandLineRecord(brandName, bags, bagKg, ratePerKg))
+    private val cachedBrandLines: List<BrandLineRecord> by lazy(LazyThreadSafetyMode.NONE) {
+        decodeBrandLines(brandDetails).ifEmpty {
+            listOf(BrandLineRecord(brandName, bags, bagKg, ratePerKg))
+        }
     }
+    val brandLines: List<BrandLineRecord> get() = cachedBrandLines
     val totalKg: Double get() = brandLines.sumOf { it.bags * it.bagKg }
     val amount: Double get() = brandLines.sumOf { it.bags * it.bagKg * it.ratePerKg }
 }
@@ -224,15 +227,30 @@ fun BrokerApp(dao: BrokerDao) {
     }
     fun visibleSuggestions(field: String, scopeKey: String, values: List<String>) =
         values.filter { "$field|$scopeKey|$it" !in hiddenSuggestions }
+    fun restoreOrderSuggestions(order: OrderEntity) {
+        val keys = buildSet {
+            add("Customer||" + order.customer)
+            add("Grain||" + order.grain)
+            val mill = order.millName.ifBlank { order.brandMill }
+            add("Mill||" + mill)
+            order.brandLines.forEach { add("Brand|" + mill + "|" + it.brand) }
+        }
+        hiddenSuggestions.removeAll { it in keys }
+        suggestionPrefs.edit().putStringSet("hidden", hiddenSuggestions.toSet()).apply()
+    }
     var showAdd by remember { mutableStateOf(false) }
     var selectedMillForEntry by remember { mutableStateOf("") }
-    val millNames = orders.map { it.millName.ifBlank { it.brandMill } }.filter { it.isNotBlank() }.distinct().sorted()
-    val brandsByMill = orders.filter { it.millName.isNotBlank() }.groupBy { it.millName }.mapValues { entry -> entry.value.flatMap { it.brandLines }.map { it.brand }.filter { it.isNotBlank() }.distinct().sorted() }
+    val millNames = remember(orders) { orders.map { it.millName.ifBlank { it.brandMill } }.filter { it.isNotBlank() }.distinct().sorted() }
+    val brandsByMill = remember(orders) { orders.filter { it.millName.isNotBlank() }.groupBy { it.millName }.mapValues { entry -> entry.value.flatMap { it.brandLines }.map { it.brand }.filter { it.isNotBlank() }.distinct().sorted() } }
+    val receivedByOrder = remember(allPayments) {
+        allPayments.asSequence().filter { it.partyType == "CUSTOMER_RECEIPT" }
+            .groupBy { it.orderId }.mapValues { (_, rows) -> rows.sumOf { it.amount } }
+    }
     var selected by remember { mutableStateOf<OrderEntity?>(null) }
     var editing by remember { mutableStateOf<OrderEntity?>(null) }
     var search by remember { mutableStateOf("") }
 
-    val filtered = orders.filter { search.isBlank() || it.customer.contains(search, true) || it.grain.contains(search, true) || it.brandMill.contains(search, true) }
+    val filtered = remember(search, orders) { orders.filter { search.isBlank() || it.customer.contains(search, true) || it.grain.contains(search, true) || it.brandMill.contains(search, true) } }
     val baseColors = if (darkMode) darkColorScheme() else lightColorScheme()
     val polishedColors = baseColors.copy(
         primary = if (darkMode) androidx.compose.ui.graphics.Color(0xFFB7C8D8) else androidx.compose.ui.graphics.Color(0xFF334E68),
@@ -274,17 +292,17 @@ fun BrokerApp(dao: BrokerDao) {
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().padding(16.dp)) {
             when (tab) {
-                0 -> Dashboard(orders, dao)
+                0 -> Dashboard(orders, allPayments)
                 1 -> {
                     OutlinedTextField(search, { search = it }, label = { Text("Search customer, grain or mill") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     Spacer(Modifier.height(8.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(filtered, key = { it.id }) { order ->
-                            OrderCard(order, dao) { selected = order }
+                            OrderCard(order, receivedByOrder[order.id] ?: 0.0) { selected = order }
                         }
                     }
                 }
-                2 -> PaymentsScreen(orders, dao)
+                2 -> PaymentsScreen(orders, allPayments)
                 3 -> MillScreen(orders, dao, onAddForMill = { mill -> selectedMillForEntry = mill; showAdd = true })
             }
         }
@@ -297,7 +315,7 @@ fun BrokerApp(dao: BrokerDao) {
         brandsByMill = brandsByMill.mapValues { (mill, brands) -> visibleSuggestions("Brand", mill, brands) },
         onRemoveSuggestion = removeSuggestion,
         presetMill = selectedMillForEntry,
-        onSave = { newOrders -> scope.launch { newOrders.firstOrNull()?.let { dao.insertOrder(it) }; showAdd = false; selectedMillForEntry = "" } }
+        onSave = { newOrders -> scope.launch { newOrders.firstOrNull()?.let { restoreOrderSuggestions(it); dao.insertOrder(it) }; showAdd = false; selectedMillForEntry = "" } }
     )
     editing?.let { order ->
         AddOrderDialog(initialOrder = order,
@@ -307,7 +325,7 @@ fun BrokerApp(dao: BrokerDao) {
             brandsByMill = brandsByMill.mapValues { (mill, brands) -> visibleSuggestions("Brand", mill, brands) },
             onRemoveSuggestion = removeSuggestion,
             onDismiss = { editing = null },
-            onSave = { updatedOrders -> scope.launch { updatedOrders.firstOrNull()?.let { dao.updateOrder(it) }; editing = null } })
+            onSave = { updatedOrders -> scope.launch { updatedOrders.firstOrNull()?.let { restoreOrderSuggestions(it); dao.updateOrder(it) }; editing = null } })
     }
     selected?.let { order ->
         OrderDetailDialog(order, dao, onDismiss = { selected = null },
@@ -358,9 +376,7 @@ fun Metric(label: String, value: String) {
 }
 
 @Composable
-fun OrderCard(order: OrderEntity, dao: BrokerDao, onClick: () -> Unit) {
-    var received by remember { mutableDoubleStateOf(0.0) }
-    LaunchedEffect(order.id) { received = dao.received(order.id) }
+fun OrderCard(order: OrderEntity, received: Double, onClick: () -> Unit) {
     ElevatedCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -658,7 +674,7 @@ fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatc
         if (available.isEmpty()) {
             Text("No unassigned dispatched orders. Mark an order as Dispatched from its order details first.", style = MaterialTheme.typography.bodySmall)
         } else {
-            LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn(Modifier.weight(1f, fill = false).heightIn(min = 300.dp, max = 400.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(available, key = { it.id }) { order ->
                     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -710,9 +726,7 @@ fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatc
 }
 
 @Composable
-fun PaymentsScreen(orders: List<OrderEntity>, dao: BrokerDao) {
-    var entries by remember { mutableStateOf(emptyList<PaymentEntity>()) }
-    LaunchedEffect(Unit) { dao.observeAllPayments().collect { entries=it } }
+fun PaymentsScreen(orders: List<OrderEntity>, entries: List<PaymentEntity>) {
     val received=entries.filter { it.partyType=="CUSTOMER_RECEIPT" }.sumOf { it.amount }
     val paid=entries.filter { it.partyType=="MILL_PAYMENT" }.sumOf { it.amount }
     Text("Payment summary", style=MaterialTheme.typography.headlineSmall)
