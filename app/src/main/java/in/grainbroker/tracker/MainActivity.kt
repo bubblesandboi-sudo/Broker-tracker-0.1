@@ -48,6 +48,16 @@ data class OrderEntity(
     val amount: Double get() = brandLines.sumOf { it.bags * it.bagKg * it.ratePerKg }
 }
 
+@Entity(tableName = "truck_dispatches")
+data class TruckDispatchEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val truckPlate: String,
+    val driverPhone: String,
+    val orderIds: String,
+    val dispatchDate: String,
+    val lastUpdated: String
+)
+
 @Entity(tableName = "payments", foreignKeys = [ForeignKey(entity = OrderEntity::class, parentColumns = ["id"], childColumns = ["orderId"], onDelete = ForeignKey.CASCADE)], indices = [Index("orderId")])
 data class PaymentEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -75,13 +85,16 @@ interface BrokerDao {
     @Query("SELECT * FROM payments ORDER BY paymentDate DESC, id DESC")
     fun observeAllPayments(): kotlinx.coroutines.flow.Flow<List<PaymentEntity>>
     @Insert suspend fun insertPayment(payment: PaymentEntity)
+    @Query("SELECT * FROM truck_dispatches ORDER BY dispatchDate DESC, id DESC")
+    fun observeTruckDispatches(): kotlinx.coroutines.flow.Flow<List<TruckDispatchEntity>>
+    @Insert suspend fun insertTruckDispatch(dispatch: TruckDispatchEntity): Long
     @Query("SELECT COALESCE(SUM(amount),0) FROM payments WHERE orderId=:id AND partyType='CUSTOMER_RECEIPT'")
     suspend fun received(id: Long): Double
     @Query("SELECT COALESCE(SUM(amount),0) FROM payments WHERE orderId=:id AND partyType='MILL_PAYMENT'")
     suspend fun paidToMill(id: Long): Double
 }
 
-@Database(entities = [OrderEntity::class, PaymentEntity::class], version = 4, exportSchema = false)
+@Database(entities = [OrderEntity::class, PaymentEntity::class, TruckDispatchEntity::class], version = 5, exportSchema = false)
 abstract class BrokerDb : RoomDatabase() {
     abstract fun dao(): BrokerDao
     companion object {
@@ -103,9 +116,14 @@ abstract class BrokerDb : RoomDatabase() {
                 db.execSQL("ALTER TABLE orders ADD COLUMN brandDetails TEXT NOT NULL DEFAULT ''")
             }
         }
+        private val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS truck_dispatches (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, truckPlate TEXT NOT NULL, driverPhone TEXT NOT NULL, orderIds TEXT NOT NULL, dispatchDate TEXT NOT NULL, lastUpdated TEXT NOT NULL)")
+            }
+        }
         @Volatile private var INSTANCE: BrokerDb? = null
         fun get(context: android.content.Context) = INSTANCE ?: synchronized(this) {
-            INSTANCE ?: Room.databaseBuilder(context.applicationContext, BrokerDb::class.java, "grain_broker.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
+            INSTANCE ?: Room.databaseBuilder(context.applicationContext, BrokerDb::class.java, "grain_broker.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { INSTANCE = it }
         }
     }
 }
@@ -202,7 +220,19 @@ fun BrokerApp(dao: BrokerDao) {
     var search by remember { mutableStateOf("") }
 
     val filtered = orders.filter { search.isBlank() || it.customer.contains(search, true) || it.grain.contains(search, true) || it.brandMill.contains(search, true) }
-    MaterialTheme(colorScheme = if (darkMode) darkColorScheme() else lightColorScheme()) {
+    val baseColors = if (darkMode) darkColorScheme() else lightColorScheme()
+    val polishedColors = baseColors.copy(
+        primary = if (darkMode) androidx.compose.ui.graphics.Color(0xFFB7C8D8) else androidx.compose.ui.graphics.Color(0xFF334E68),
+        secondary = if (darkMode) androidx.compose.ui.graphics.Color(0xFF9FB3C8) else androidx.compose.ui.graphics.Color(0xFF627D98),
+        surfaceVariant = if (darkMode) androidx.compose.ui.graphics.Color(0xFF293541) else androidx.compose.ui.graphics.Color(0xFFF1F4F7)
+    )
+    MaterialTheme(colorScheme = polishedColors, shapes = Shapes(
+        extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+        small = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+        medium = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+        large = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+        extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)
+    )) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -242,7 +272,7 @@ fun BrokerApp(dao: BrokerDao) {
                     }
                 }
                 2 -> PaymentsScreen(orders, dao)
-                3 -> MillScreen(orders, onAddForMill = { mill -> selectedMillForEntry = mill; showAdd = true })
+                3 -> MillScreen(orders, dao, onAddForMill = { mill -> selectedMillForEntry = mill; showAdd = true })
             }
         }
     }
@@ -445,7 +475,14 @@ fun SuggestionField(label: String, value: String, suggestions: List<String>, cha
             label = { Text(label) },
             modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).menuAnchor(),
             singleLine = true,
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && matches.isNotEmpty()) }
+            trailingIcon = {
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    if (value.isNotEmpty()) IconButton(onClick = { change(""); expanded = true }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear $label", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && matches.isNotEmpty())
+                }
+            }
         )
         ExposedDropdownMenu(expanded = expanded && matches.isNotEmpty(), onDismissRequest = { expanded = false }) {
             matches.forEach { option ->
@@ -535,15 +572,17 @@ fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit,
 }
 
 @Composable
-fun MillScreen(orders: List<OrderEntity>, onAddForMill: (String) -> Unit) {
+fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, onAddForMill: (String) -> Unit) {
     var subTab by remember { mutableIntStateOf(0) }
     val mills = orders.map { it.millName.ifBlank { it.brandMill } }.filter { it.isNotBlank() }.distinct().sorted()
     val pending = orders.filter { it.deliveryStatus == "Pending" }
+    val dispatches by dao.observeTruckDispatches().collectAsState(initial = emptyList())
     Column(Modifier.fillMaxSize()) {
         Text("Mill register", style = MaterialTheme.typography.headlineSmall)
         TabRow(selectedTabIndex = subTab) {
             Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Mill orders") })
             Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Truck planning") })
+            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Dispatched") })
         }
         if (subTab == 0) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
@@ -560,7 +599,7 @@ fun MillScreen(orders: List<OrderEntity>, onAddForMill: (String) -> Unit) {
                 }
                 if (mills.isEmpty()) item { Text("No mills recorded yet. Add an order and enter its mill name.") }
             }
-        } else {
+        } else if (subTab == 1) {
             Text("Only Pending orders are included. Dispatched and Delivered orders are excluded.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
                 items(mills, key = { it }) { mill ->
@@ -577,9 +616,83 @@ fun MillScreen(orders: List<OrderEntity>, onAddForMill: (String) -> Unit) {
                 }
                 if (mills.isEmpty()) item { Text("No mill orders available for truck planning.") }
             }
+        } else {
+            TruckDispatchScreen(orders, dispatches, dao)
         }
     }
 }
+
+@Composable
+fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatchEntity>, dao: BrokerDao) {
+    val scope = rememberCoroutineScope()
+    var plate by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var dispatchDate by remember { mutableStateOf(today()) }
+    val selectedIds = remember { mutableStateListOf<Long>() }
+    val dispatchedOrders = orders.filter { it.deliveryStatus == "Dispatched" }
+    val assignedIds = dispatches.flatMap { d -> d.orderIds.split(",").mapNotNull { it.toLongOrNull() } }.toSet()
+    val available = dispatchedOrders.filter { it.id !in assignedIds }
+    Column(Modifier.fillMaxSize()) {
+        Text("Compile a truck load", style = MaterialTheme.typography.titleLarge)
+        Text("Select orders already marked Dispatched, then record the truck and driver details.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+        Field("Truck licence plate", plate) { plate = it.uppercase(Locale.ROOT) }
+        Field("Driver phone number", phone) { phone = it.filter { ch -> ch.isDigit() || ch == '+' } }
+        Field("Dispatch date (YYYY-MM-DD)", dispatchDate) { dispatchDate = it }
+        Text("Unassigned dispatched orders", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
+        if (available.isEmpty()) {
+            Text("No unassigned dispatched orders. Mark an order as Dispatched from its order details first.", style = MaterialTheme.typography.bodySmall)
+        } else {
+            LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(available, key = { it.id }) { order ->
+                    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Checkbox(checked = order.id in selectedIds, onCheckedChange = { checked ->
+                                if (checked) selectedIds.add(order.id) else selectedIds.remove(order.id)
+                            })
+                            Column(Modifier.weight(1f)) {
+                                Text("#${order.id} • ${order.customer}", style = MaterialTheme.typography.titleSmall)
+                                Text("${order.grain} • ${order.bags} bags • ${"%.2f".format(Locale.US, order.totalKg)} kg", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Button(
+            enabled = plate.isNotBlank() && phone.filter { it.isDigit() }.length >= 10 && selectedIds.isNotEmpty(),
+            onClick = {
+                val chosen = selectedIds.toList()
+                scope.launch {
+                    dao.insertTruckDispatch(TruckDispatchEntity(
+                        truckPlate = plate.trim(), driverPhone = phone.trim(),
+                        orderIds = chosen.joinToString(","), dispatchDate = dispatchDate.trim(),
+                        lastUpdated = today()
+                    ))
+                    selectedIds.clear(); plate = ""; phone = ""; dispatchDate = today()
+                }
+            },
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+        ) { Text("Save truck dispatch (${selectedIds.size} orders)") }
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        Text("Saved truck loads", style = MaterialTheme.typography.titleMedium)
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(dispatches, key = { it.id }) { dispatch ->
+                val ids = dispatch.orderIds.split(",").mapNotNull { it.toLongOrNull() }
+                val linked = orders.filter { it.id in ids }
+                ElevatedCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text(dispatch.truckPlate, style = MaterialTheme.typography.titleMedium)
+                        Text("Driver: ${dispatch.driverPhone} • ${dispatch.dispatchDate}", style = MaterialTheme.typography.bodySmall)
+                        Text("${linked.size} orders • ${"%.3f".format(Locale.US, linked.sumOf { it.totalKg } / 1000.0)} MT", style = MaterialTheme.typography.bodyMedium)
+                        linked.forEach { Text("#${it.id} • ${it.customer} • ${it.grain} • ${it.bags} bags", style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
+            }
+            if (dispatches.isEmpty()) item { Text("No truck loads compiled yet.", style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
+
 @Composable
 fun PaymentsScreen(orders: List<OrderEntity>, dao: BrokerDao) {
     var entries by remember { mutableStateOf(emptyList<PaymentEntity>()) }
