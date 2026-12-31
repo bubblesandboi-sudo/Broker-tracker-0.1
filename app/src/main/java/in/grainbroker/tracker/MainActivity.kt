@@ -333,6 +333,17 @@ fun BrokerApp(dao: BrokerDao) {
             (a.keys + b.keys).associateWith { grain -> (a[grain].orEmpty() + b[grain].orEmpty()).distinct().sorted() }
         }
     }
+    val masterGrainsByMill = remember(masterEntries) {
+        masterEntries.mapNotNull { entry ->
+            val parts = entry.split("|", limit = 3)
+            if (parts.size == 3 && parts[0] == "Grain" && parts[1].isNotBlank() && parts[2].isNotBlank()) parts[1] to parts[2] else null
+        }.groupBy({ it.first }, { it.second }).mapValues { it.value.distinct().sorted() }
+    }
+    val grainsByMill = remember(availableBrandsByMillGrain, masterGrainsByMill) {
+        (availableBrandsByMillGrain.keys + masterGrainsByMill.keys).associateWith { mill ->
+            (availableBrandsByMillGrain[mill].orEmpty().keys + masterGrainsByMill[mill].orEmpty()).distinct().sorted()
+        }
+    }
     val receivedByOrder = remember(periodPayments) {
         periodPayments.asSequence().filter { it.partyType == "CUSTOMER_RECEIPT" }
             .groupBy { it.orderId }.mapValues { (_, rows) -> rows.sumOf { it.amount } }
@@ -401,6 +412,7 @@ fun BrokerApp(dao: BrokerDao) {
         onDismiss = { showAdd = false },
         customers = visibleSuggestions("Customer", "", (orders.map { it.customer } + masterValues("Customer")).distinct().sorted()),
         mills = visibleSuggestions("Mill", "", (millNames + masterValues("Mill")).distinct().sorted()),
+        grainsByMill = grainsByMill.mapValues { (mill, grains) -> visibleSuggestions("Grain", mill, grains) },
         brandsByMillGrain = availableBrandsByMillGrain.mapValues { (mill, grainMap) ->
             grainMap.mapValues { (grain, brands) -> visibleSuggestions("Brand", "$mill|$grain", brands) }
         },
@@ -693,14 +705,12 @@ private data class BrandOrderLine(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AddOrderDialog(customers: List<String>, mills: List<String>, brandsByMillGrain: Map<String, Map<String, List<String>>>, onRemoveSuggestion: (String, String, String) -> Unit, onDismiss: () -> Unit, onSave: (List<OrderEntity>) -> Unit, initialOrder: OrderEntity? = null, presetMill: String = "") {
+fun AddOrderDialog(customers: List<String>, mills: List<String>, grainsByMill: Map<String, List<String>>, brandsByMillGrain: Map<String, Map<String, List<String>>>, onRemoveSuggestion: (String, String, String) -> Unit, onDismiss: () -> Unit, onSave: (List<OrderEntity>) -> Unit, initialOrder: OrderEntity? = null, presetMill: String = "") {
     var date by remember(initialOrder?.id) { mutableStateOf(initialOrder?.orderDate ?: today()) }
     var customer by remember(initialOrder?.id) { mutableStateOf(initialOrder?.customer ?: "") }
     var mill by remember(initialOrder?.id) { mutableStateOf(initialOrder?.millName?.ifBlank { initialOrder.brandMill } ?: presetMill) }
     var notes by remember(initialOrder?.id) { mutableStateOf(initialOrder?.notes ?: "") }
-    val grainNames = remember(brandsByMillGrain, masterEntries, mill, hiddenSuggestions) {
-        visibleSuggestions("Grain", mill, (brandsByMillGrain[mill].orEmpty().keys + masterValues("Grain", mill)).distinct().sorted())
-    }
+    val grainNames = remember(grainsByMill, mill) { grainsByMill[mill].orEmpty() }
     val lines = remember(initialOrder?.id) {
         val existing = initialOrder?.brandLines.orEmpty()
         mutableStateListOf<BrandOrderLine>().apply {
