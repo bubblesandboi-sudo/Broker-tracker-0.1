@@ -16,6 +16,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.room.*
 import androidx.room.withTransaction
@@ -291,10 +292,13 @@ fun BrokerApp(dao: BrokerDao) {
         large = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
         extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)
     )) {
+    val appBarScrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(rememberTopAppBarState())
     Scaffold(
+        modifier = Modifier.nestedScroll(appBarScrollBehavior.nestedScrollConnection),
         topBar = {
             TopAppBar(
-                title = { Text("T's Broker Tracker") },
+                scrollBehavior = appBarScrollBehavior,
+                title = { Text("T's Broker Tracker", style = MaterialTheme.typography.titleMedium) },
                 actions = {
                     IconButton(onClick = { darkMode = !darkMode; context.getSharedPreferences("broker_settings", android.content.Context.MODE_PRIVATE).edit().putBoolean("dark_mode", darkMode).apply() }) {
                         Icon(if (darkMode) Icons.Default.LightMode else Icons.Default.DarkMode, contentDescription = "Toggle dark mode")
@@ -805,6 +809,107 @@ fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, rangeStart: String?, r
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatchEntity>, dao: BrokerDao) {
+    val scope = rememberCoroutineScope()
+    var plate by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var dispatchDate by remember { mutableStateOf(today()) }
+    val selectedIds = remember { mutableStateListOf<Long>() }
+    val dispatchedOrders = remember(orders) { orders.filter { it.deliveryStatus == "Dispatched" } }
+    val assignedIds = remember(dispatches) { dispatches.flatMap { d -> d.orderIds.split(",").mapNotNull { it.toLongOrNull() } }.toSet() }
+    val available = remember(dispatchedOrders, assignedIds) { dispatchedOrders.filter { it.id !in assignedIds } }
+
+    // One parent list owns the entire screen so the form, unassigned orders,
+    // save action and saved loads can all scroll together on shorter displays.
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 16.dp)
+    ) {
+        item {
+            Text("Compile a truck load", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Select orders already marked Dispatched, then record the truck and driver details.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
+            )
+            Field("Truck licence plate", plate) { plate = it.uppercase(Locale.ROOT) }
+            Field("Driver phone number", phone) { phone = it.filter { ch -> ch.isDigit() || ch == '+' } }
+            DateField("Dispatch date", dispatchDate) { dispatchDate = it }
+            Text("Unassigned dispatched orders (${available.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 6.dp))
+            if (available.isEmpty()) {
+                Text("No unassigned dispatched orders. Mark an order as Dispatched from its order details first.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        items(available, key = { "available-${it.id}" }) { order ->
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = order.id in selectedIds,
+                        onCheckedChange = { checked ->
+                            if (checked) {
+                                if (order.id !in selectedIds) selectedIds.add(order.id)
+                            } else selectedIds.remove(order.id)
+                        }
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text("#${order.id} • ${order.customer}", style = MaterialTheme.typography.titleSmall)
+                        Text("${order.grain} • ${order.bags} bags • ${"%.2f".format(Locale.US, order.totalKg)} kg", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        item {
+            Button(
+                enabled = plate.isNotBlank() && phone.filter { it.isDigit() }.length >= 10 && selectedIds.isNotEmpty(),
+                onClick = {
+                    val chosen = selectedIds.toList()
+                    scope.launch {
+                        dao.insertTruckDispatch(
+                            TruckDispatchEntity(
+                                truckPlate = plate.trim(),
+                                driverPhone = phone.trim(),
+                                orderIds = chosen.joinToString(","),
+                                dispatchDate = dispatchDate.trim(),
+                                lastUpdated = today()
+                            )
+                        )
+                        selectedIds.clear()
+                        plate = ""
+                        phone = ""
+                        dispatchDate = today()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+            ) { Text("Save truck dispatch (${selectedIds.size} orders)") }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            Text("Saved truck loads", style = MaterialTheme.typography.titleMedium)
+            if (dispatches.isEmpty()) {
+                Text("No truck loads compiled yet.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        items(dispatches, key = { "dispatch-${it.id}" }) { dispatch ->
+            val ids = dispatch.orderIds.split(",").mapNotNull { it.toLongOrNull() }
+            val linked = remember(orders, dispatch.orderIds) { orders.filter { it.id in ids } }
+            ElevatedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp)) {
+                    Text(dispatch.truckPlate, style = MaterialTheme.typography.titleMedium)
+                    Text("Driver: ${dispatch.driverPhone} • ${dispatch.dispatchDate}", style = MaterialTheme.typography.bodySmall)
+                    Text("${linked.size} orders • ${"%.3f".format(Locale.US, linked.sumOf { it.totalKg } / 1000.0)} MT", style = MaterialTheme.typography.bodyMedium)
+                    linked.forEach { Text("#${it.id} • ${it.customer} • ${it.grain} • ${it.bags} bags", style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatchEntity>, dao: BrokerDao) {
     val scope = rememberCoroutineScope()
