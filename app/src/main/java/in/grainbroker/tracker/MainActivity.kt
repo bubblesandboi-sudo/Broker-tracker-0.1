@@ -412,8 +412,8 @@ fun BrokerApp(dao: BrokerDao) {
         AddOrderDialog(initialOrder = order,
             customers = visibleSuggestions("Customer", "", (orders.map { it.customer } + masterValues("Customer")).distinct().sorted()),
             mills = visibleSuggestions("Mill", "", (millNames + masterValues("Mill")).distinct().sorted()),
-            brandsByGrain = (brandsByGrain.keys + masterEntries.mapNotNull { it.split("|", limit = 3).takeIf { p -> p.size == 3 && p[0] == "Brand" }?.get(1) }).distinct().associateWith { grain ->
-                visibleSuggestions("Brand", grain, (brandsByGrain[grain].orEmpty() + masterValues("Brand", grain)).distinct().sorted())
+            brandsByMillGrain = availableBrandsByMillGrain.mapValues { (mill, grainMap) ->
+                grainMap.mapValues { (grain, brands) -> visibleSuggestions("Brand", "$mill|$grain", brands) }
             },
             onRemoveSuggestion = removeSuggestion,
             onDismiss = { editing = null },
