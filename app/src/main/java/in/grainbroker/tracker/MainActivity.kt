@@ -222,7 +222,7 @@ fun BrokerApp(dao: BrokerDao) {
         mills = millNames,
         brandsByMill = brandsByMill,
         presetMill = selectedMillForEntry,
-        onSave = { order -> scope.launch { dao.insertOrder(order); showAdd = false; selectedMillForEntry = "" } }
+        onSave = { newOrders -> scope.launch { newOrders.forEach { dao.insertOrder(it) }; showAdd = false; selectedMillForEntry = "" } }
     )
     editing?.let { order ->
         AddOrderDialog(initialOrder = order,
@@ -231,7 +231,7 @@ fun BrokerApp(dao: BrokerDao) {
             mills = millNames,
             brandsByMill = brandsByMill,
             onDismiss = { editing = null },
-            onSave = { updated -> scope.launch { dao.updateOrder(updated); editing = null } })
+            onSave = { updatedOrders -> scope.launch { updatedOrders.firstOrNull()?.let { dao.updateOrder(it) }; editing = null } })
     }
     selected?.let { order ->
         OrderDetailDialog(order, dao, onDismiss = { selected = null },
@@ -302,34 +302,95 @@ fun OrderCard(order: OrderEntity, dao: BrokerDao, onClick: () -> Unit) {
     }
 }
 
+private data class BrandOrderLine(
+    var brand: String = "",
+    var bags: String = "",
+    var bagKg: String = "30",
+    var rate: String = ""
+)
+
 @Composable
-fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<String>, brandsByMill: Map<String, List<String>>, onDismiss: () -> Unit, onSave: (OrderEntity) -> Unit, initialOrder: OrderEntity? = null, presetMill: String = "") {
+fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<String>, brandsByMill: Map<String, List<String>>, onDismiss: () -> Unit, onSave: (List<OrderEntity>) -> Unit, initialOrder: OrderEntity? = null, presetMill: String = "") {
     var date by remember(initialOrder?.id) { mutableStateOf(initialOrder?.orderDate ?: today()) }
     var customer by remember(initialOrder?.id) { mutableStateOf(initialOrder?.customer ?: "") }
     var grain by remember(initialOrder?.id) { mutableStateOf(initialOrder?.grain ?: "") }
     var mill by remember(initialOrder?.id) { mutableStateOf(initialOrder?.millName?.ifBlank { initialOrder.brandMill } ?: presetMill) }
-    var brand by remember(initialOrder?.id) { mutableStateOf(initialOrder?.brandName ?: "") }
-    val availableBrands = brandsByMill[mill].orEmpty()
-    var bags by remember(initialOrder?.id) { mutableStateOf(initialOrder?.bags?.toString() ?: "") }
-    var bagKg by remember(initialOrder?.id) { mutableStateOf(initialOrder?.bagKg?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: "30") }
-    var rate by remember(initialOrder?.id) { mutableStateOf(initialOrder?.ratePerKg?.toString() ?: "") }
     var notes by remember(initialOrder?.id) { mutableStateOf(initialOrder?.notes ?: "") }
-    val valid = customer.isNotBlank() && grain.isNotBlank() && (bags.toIntOrNull() ?: 0) > 0 && (bagKg.toDoubleOrNull() ?: 0.0) > 0 && (rate.toDoubleOrNull() ?: -1.0) >= 0
+    val lines = remember(initialOrder?.id) {
+        mutableStateListOf(
+            BrandOrderLine(
+                brand = initialOrder?.brandName ?: "",
+                bags = initialOrder?.bags?.toString() ?: "",
+                bagKg = initialOrder?.bagKg?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: "30",
+                rate = initialOrder?.ratePerKg?.toString() ?: ""
+            )
+        )
+    }
+    val valid = customer.isNotBlank() && grain.isNotBlank() && mill.isNotBlank() && lines.isNotEmpty() &&
+        lines.all { it.brand.isNotBlank() && (it.bags.toIntOrNull() ?: 0) > 0 &&
+            (it.bagKg.toDoubleOrNull() ?: 0.0) > 0 && (it.rate.toDoubleOrNull() ?: -1.0) >= 0 }
+
     AlertDialog(onDismissRequest = onDismiss, title = { Text(if (initialOrder == null) "New order" else "Edit order #${initialOrder.id}") },
         text = {
-            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
                 Field("Order date (YYYY-MM-DD)", date) { date = it }
                 SuggestionField("Customer name", customer, customers) { customer = it }
                 SuggestionField("Grain", grain, grains) { grain = it }
-                SuggestionField("Mill", mill, mills) { mill = it; brand = "" }
-                SuggestionField("Brand", brand, availableBrands) { brand = it }
-                Field("Number of bags", bags) { bags = it }
-                Field("Bag weight in kg", bagKg) { bagKg = it }
-                Field("Rate per kg (₹)", rate) { rate = it }
+                SuggestionField("Mill", mill, mills) {
+                    mill = it
+                    lines.indices.forEach { index -> lines[index] = lines[index].copy(brand = "") }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text("Brands from this mill", style = MaterialTheme.typography.titleSmall)
+                lines.forEachIndexed { index, line ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Brand ${index + 1}", style = MaterialTheme.typography.labelLarge)
+                            if (lines.size > 1) {
+                                IconButton(onClick = { lines.removeAt(index) }) {
+                                    Icon(Icons.Default.RemoveCircleOutline, contentDescription = "Remove brand")
+                                }
+                            }
+                        }
+                        SuggestionField("Brand", line.brand, brandsByMill[mill].orEmpty()) {
+                            lines[index] = lines[index].copy(brand = it)
+                        }
+                        Field("Number of bags", line.bags) { lines[index] = lines[index].copy(bags = it) }
+                        Field("Bag weight in kg", line.bagKg) { lines[index] = lines[index].copy(bagKg = it) }
+                        Field("Rate per kg (₹)", line.rate) { lines[index] = lines[index].copy(rate = it) }
+                    }
+                    if (index < lines.lastIndex) HorizontalDivider()
+                }
+                OutlinedButton(
+                    onClick = { lines.add(BrandOrderLine()) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add another brand")
+                }
                 Field("Notes", notes) { notes = it }
             }
         },
-        confirmButton = { TextButton(enabled = valid, onClick = { onSave((initialOrder ?: OrderEntity(orderDate=date, customer=customer.trim(), grain=grain.trim(), brandMill=mill.trim(), bags=bags.toInt(), bagKg=bagKg.toDouble(), ratePerKg=rate.toDouble(), notes=notes, lastUpdated=today(), millName=mill.trim(), brandName=brand.trim())).copy(orderDate=date, customer=customer.trim(), grain=grain.trim(), brandMill=mill.trim(), bags=bags.toInt(), bagKg=bagKg.toDouble(), ratePerKg=rate.toDouble(), notes=notes, lastUpdated=today(), millName=mill.trim(), brandName=brand.trim())) }) { Text(if (initialOrder == null) "Save order" else "Save changes") } },
+        confirmButton = {
+            TextButton(enabled = valid, onClick = {
+                val saved = lines.map { line ->
+                    val base = initialOrder ?: OrderEntity(
+                        orderDate = date, customer = customer.trim(), grain = grain.trim(),
+                        brandMill = mill.trim(), bags = line.bags.toInt(), bagKg = line.bagKg.toDouble(),
+                        ratePerKg = line.rate.toDouble(), notes = notes, lastUpdated = today(),
+                        millName = mill.trim(), brandName = line.brand.trim()
+                    )
+                    base.copy(
+                        orderDate = date, customer = customer.trim(), grain = grain.trim(),
+                        brandMill = mill.trim(), bags = line.bags.toInt(), bagKg = line.bagKg.toDouble(),
+                        ratePerKg = line.rate.toDouble(), notes = notes, lastUpdated = today(),
+                        millName = mill.trim(), brandName = line.brand.trim()
+                    )
+                }
+                onSave(saved)
+            }) { Text(if (initialOrder == null) "Save order" else "Save changes") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
