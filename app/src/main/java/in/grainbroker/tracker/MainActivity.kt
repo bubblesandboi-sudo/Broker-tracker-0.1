@@ -140,7 +140,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val dao = BrokerDb.get(this).dao()
-        setContent { MaterialTheme { BrokerApp(dao) } }
+        setContent { BrokerApp(dao) }
     }
 }
 
@@ -152,17 +152,22 @@ fun BrokerApp(dao: BrokerDao) {
     val orders by dao.observeOrders().collectAsState(initial = emptyList())
     val allPayments by dao.observeAllPayments().collectAsState(initial = emptyList())
     var tab by remember { mutableStateOf(0) }
+    var darkMode by remember { mutableStateOf(context.getSharedPreferences("broker_settings", android.content.Context.MODE_PRIVATE).getBoolean("dark_mode", false)) }
     var showAdd by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<OrderEntity?>(null) }
     var editing by remember { mutableStateOf<OrderEntity?>(null) }
     var search by remember { mutableStateOf("") }
 
     val filtered = orders.filter { search.isBlank() || it.customer.contains(search, true) || it.grain.contains(search, true) || it.brandMill.contains(search, true) }
+    MaterialTheme(colorScheme = if (darkMode) darkColorScheme() else lightColorScheme()) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Grain Broker Tracker") },
+                title = { Text("T's Broker Tracker") },
                 actions = {
+                    IconButton(onClick = { darkMode = !darkMode; context.getSharedPreferences("broker_settings", android.content.Context.MODE_PRIVATE).edit().putBoolean("dark_mode", darkMode).apply() }) {
+                        Icon(if (darkMode) Icons.Default.LightMode else Icons.Default.DarkMode, contentDescription = "Toggle dark mode")
+                    }
                     IconButton(onClick = { shareBrokerData(context, orders, allPayments) }) {
                         Icon(Icons.Default.Share, contentDescription = "Share business data")
                     }
@@ -216,6 +221,7 @@ fun BrokerApp(dao: BrokerDao) {
             onEdit = { editing = it; selected = null },
             onDelete = { scope.launch { dao.deleteOrder(it); selected = null } })
     }
+    }
 }
 
 @Composable
@@ -236,7 +242,13 @@ fun Dashboard(orders: List<OrderEntity>, dao: BrokerDao) {
     Metric("Customer payments received", money(totalReceived))
     Metric("Customer outstanding", money(outstanding))
     Metric("Payments to mills", money(totalMillPaid))
-    Metric("Awaiting delivery", orders.count { it.deliveryStatus != "Delivered" }.toString())
+    Metric("Awaiting dispatch", orders.count { it.deliveryStatus == "Pending" }.toString())
+    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(12.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ElevatedCard(Modifier.weight(1f)) { Column(Modifier.padding(12.dp)) { Text("Pending orders", style = MaterialTheme.typography.titleSmall); Text(orders.count { it.deliveryStatus == "Pending" }.toString(), style = MaterialTheme.typography.headlineMedium); Text("Awaiting dispatch", style = MaterialTheme.typography.bodySmall) } }
+        ElevatedCard(Modifier.weight(1f)) { Column(Modifier.padding(12.dp)) { Text("Dispatched orders", style = MaterialTheme.typography.titleSmall); Text(orders.count { it.deliveryStatus == "Dispatched" }.toString(), style = MaterialTheme.typography.headlineMedium); Text("Truck has left mill", style = MaterialTheme.typography.bodySmall) } }
+    }
     Spacer(Modifier.height(12.dp))
     Text("Recent orders", style = MaterialTheme.typography.titleMedium)
     orders.take(5).forEach { Text("• ${it.customer} — ${it.grain}, ${it.bags} bags — ${it.orderDate}") }
