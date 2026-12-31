@@ -1,29 +1,29 @@
-# Grain Broker Tracker (Android)
+# T's Broker Tracker (Android)
 
-A native Android starter application for recording grain brokerage orders, customer receipts, payments to mills, and delivery progress.
+A native Android application for grain brokerage order management, customer receipts, mill payments, delivery tracking, and mill-wise truck planning.
 
 ## Features
-- Offline-first local Room database (data stays on this device).
-- Order register with date, customer, grain, mill/brand, bag count, bag weight and rate per quintal.
-- Automatic total weight and order value calculations.
-- Separate dated payment entries for customer receipts and payments to mills.
-- Derived customer payment status (Unpaid / Partial / Paid), outstanding balance, and mill-payment totals.
+- Offline-first Room database.
+- Order register with customer and grain autofill.
+- Separate mill and brand fields. Brand suggestions are filtered by the selected mill.
+- Automatic weight and order value calculations.
+- Customer receipts and mill payments with transaction history.
 - Delivery status: Pending / Dispatched / Delivered.
-- Last-updated date on orders and payment entries.
+- Business overview with separate Pending and Dispatched order count cards.
+- Mill register showing mill-wise orders and pending tonnage.
+- Truck planning tab totals only Pending orders for each mill. Dispatched and Delivered orders are excluded.
+- Persistent light/dark mode preference.
 - Search orders by customer, grain or mill.
+- Shareable business report.
 
 ## Build
-1. Install Android Studio (current stable) and Android SDK Platform 35.
+1. Install Android Studio and Android SDK Platform 35.
 2. Open this folder in Android Studio.
-3. Allow Gradle sync and install any requested SDK/build components.
-4. Run the `app` configuration on an Android device or emulator (Android 8.0 / API 26 or newer).
+3. Allow Gradle sync.
+4. Run the app on an Android device or emulator (Android 8.0 / API 26 or newer).
 
-## Important limitations in this starter
-- This is a first usable local prototype, not a production accounting package.
-- No cloud sync, multi-user access, GST invoice generation, export/backup screen, or customer master screen yet.
-- Order amount is calculated as (bags × bag kg ÷ 100) × rate per quintal. Confirm this matches your brokerage workflow before relying on totals.
-- Payment entries are intentionally append-only in this version; corrections should be made by adding a clearly described adjustment rather than silently overwriting history.
-- Database is stored locally. Back up the device before uninstalling the app or clearing app data.
+## Data and migration
+The app stores data locally on the device. Database migrations preserve existing orders and payment history. Existing legacy mill/brand values are migrated into the mill field; new entries store mill and brand separately.
 
-## Suggested next development pass
-Add CSV/Excel export, database backup/restore, customer and mill ledgers across all orders, edit/delete controls with audit history, and optional cloud sync.
+## Important
+This is a local prototype, not a production accounting package. It does not yet include cloud sync, multi-user access, GST invoices, or export/restore tools. Back up the device before uninstalling the app or clearing its data.
