@@ -251,6 +251,9 @@ fun BrokerApp(dao: BrokerDao) {
     fun persistMasterEntries() {
         masterPrefs.edit().putStringSet("entries", masterEntries.toSet()).apply()
     }
+    // Snapshot mutable preference-backed entries. Using the mutable list itself as a
+    // remember key prevents the derived catalogue from refreshing after an add/remove.
+    val masterEntriesSnapshot = masterEntries.toList()
     val hiddenSuggestions = remember {
         mutableStateListOf<String>().apply { addAll(suggestionPrefs.getStringSet("hidden", emptySet()).orEmpty()) }
     }
@@ -319,8 +322,8 @@ fun BrokerApp(dao: BrokerDao) {
             .groupBy({ it.first }, { it.second to it.third })
             .mapValues { (_, pairs) -> pairs.groupBy({ it.first }, { it.second }).mapValues { it.value.distinct().sorted() } }
     }
-    val masterBrandsByMillGrain = remember(masterEntries) {
-        masterEntries.mapNotNull { entry ->
+    val masterBrandsByMillGrain = remember(masterEntriesSnapshot) {
+        masterEntriesSnapshot.mapNotNull { entry ->
             val p = entry.split("|", limit = 4)
             if (p.size == 4 && p[0] == "Brand" && p[1].isNotBlank() && p[2].isNotBlank() && p[3].isNotBlank()) Triple(p[1], p[2], p[3]) else null
         }.groupBy({ it.first }, { it.second to it.third })
@@ -333,8 +336,8 @@ fun BrokerApp(dao: BrokerDao) {
             (a.keys + b.keys).associateWith { grain -> (a[grain].orEmpty() + b[grain].orEmpty()).distinct().sorted() }
         }
     }
-    val masterGrainsByMill = remember(masterEntries) {
-        masterEntries.mapNotNull { entry ->
+    val masterGrainsByMill = remember(masterEntriesSnapshot) {
+        masterEntriesSnapshot.mapNotNull { entry ->
             val parts = entry.split("|", limit = 3)
             if (parts.size == 3 && parts[0] == "Grain" && parts[1].isNotBlank() && parts[2].isNotBlank()) parts[1].trim() to parts[2].trim() else null
         }.groupBy({ it.first }, { it.second }).mapValues { it.value.distinct().sorted() }
@@ -357,7 +360,7 @@ fun BrokerApp(dao: BrokerDao) {
                 orderGrainsByMill[mill].orEmpty()).distinct().sorted()
         }
     }
-    val knownMills = remember(millNames, masterEntries, grainsByMill) {
+    val knownMills = remember(millNames, masterEntriesSnapshot, grainsByMill) {
         (millNames + masterValues("Mill") + grainsByMill.keys).map { it.trim() }
             .filter { it.isNotBlank() }.distinct().sorted()
     }
@@ -1059,8 +1062,6 @@ private data class MillSummary(
     val pendingBags: Int,
     val brands: List<String>
 )
-
-private data class MillPlanningRow(val mill: MillSummary, val order: OrderEntity? = null)
 
 @Composable
 fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, rangeStart: String?, rangeEnd: String?, onAddForMill: (String) -> Unit) {
