@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -239,6 +240,7 @@ fun BrokerApp(dao: BrokerDao) {
     val orders by dao.observeOrders().collectAsState(initial = emptyList())
     val allPayments by dao.observeAllPayments().collectAsState(initial = emptyList())
     var tab by remember { mutableStateOf(0) }
+    val tabStateHolder = rememberSaveableStateHolder()
     var periodPreset by remember { mutableStateOf("All time") }
     var customStart by remember { mutableStateOf(today()) }
     var customEnd by remember { mutableStateOf(today()) }
@@ -327,11 +329,13 @@ fun BrokerApp(dao: BrokerDao) {
             PeriodFilter(periodPreset, { periodPreset = it }, customStart, { customStart = it }, customEnd, { customEnd = it })
             Spacer(Modifier.height(8.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                when (tab) {
-                    0 -> Dashboard(periodOrders, periodPayments)
-                    1 -> OrdersScreen(periodOrders, receivedByOrder) { selected = it }
-                    2 -> PaymentsScreen(periodOrders, periodPayments)
-                    3 -> MillScreen(periodOrders, dao, rangeStart, rangeEnd, onAddForMill = { mill -> selectedMillForEntry = mill; showAdd = true })
+                tabStateHolder.SaveableStateProvider(tab) {
+                    when (tab) {
+                        0 -> Dashboard(periodOrders, periodPayments)
+                        1 -> OrdersScreen(periodOrders, receivedByOrder) { selected = it }
+                        2 -> PaymentsScreen(periodOrders, periodPayments)
+                        3 -> MillScreen(periodOrders, dao, rangeStart, rangeEnd, onAddForMill = { mill -> selectedMillForEntry = mill; showAdd = true })
+                    }
                 }
             }
         }
@@ -810,7 +814,7 @@ fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, rangeStart: String?, r
             Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Dispatched") })
         }
         if (subTab == 0) {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                 items(mills, key = { it }) { mill ->
                     val millOrders = ordersByMill[mill].orEmpty()
                     val millPending = pendingByMill[mill].orEmpty()
@@ -826,7 +830,7 @@ fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, rangeStart: String?, r
             }
         } else if (subTab == 1) {
             Text("Only Pending orders are included. Dispatched and Delivered orders are excluded.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                 items(mills, key = { it }) { mill ->
                     val millPending = pendingByMill[mill].orEmpty()
                     val kg = millPending.sumOf { it.totalKg }
@@ -842,14 +846,14 @@ fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, rangeStart: String?, r
                 if (mills.isEmpty()) item { Text("No mill orders available for truck planning.") }
             }
         } else {
-            TruckDispatchScreen(orders, dispatches, dao)
+            TruckDispatchScreen(orders, dispatches, dao, Modifier.weight(1f))
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatchEntity>, dao: BrokerDao) {
+fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatchEntity>, dao: BrokerDao, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     var plate by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
@@ -860,7 +864,7 @@ fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatc
     val available = remember(dispatchedOrders, assignedIds) { dispatchedOrders.filter { it.id !in assignedIds } }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(bottom = 16.dp)
     ) {
