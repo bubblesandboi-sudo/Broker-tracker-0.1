@@ -548,7 +548,6 @@ private data class BrandOrderLine(
     var rate: String = ""
 )
 
-@Composable
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<String>, brandsByMill: Map<String, List<String>>, onRemoveSuggestion: (String, String, String) -> Unit, onDismiss: () -> Unit, onSave: (List<OrderEntity>) -> Unit, initialOrder: OrderEntity? = null, presetMill: String = "") {
