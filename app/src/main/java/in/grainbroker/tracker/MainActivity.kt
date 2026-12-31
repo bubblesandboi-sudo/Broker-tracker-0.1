@@ -51,8 +51,14 @@ data class OrderEntity(
         }.map { if (it.grain.isBlank()) it.copy(grain = grain) else it }
     }
     val brandLines: List<BrandLineRecord> get() = cachedBrandLines
-    val totalKg: Double get() = brandLines.sumOf { it.bags * it.bagKg }
-    val amount: Double get() = brandLines.sumOf { it.bags * it.bagKg * it.ratePerKg }
+    private val cachedTotalKg: Double by lazy(LazyThreadSafetyMode.NONE) {
+        brandLines.sumOf { it.bags * it.bagKg }
+    }
+    private val cachedAmount: Double by lazy(LazyThreadSafetyMode.NONE) {
+        brandLines.sumOf { it.bags * it.bagKg * it.ratePerKg }
+    }
+    val totalKg: Double get() = cachedTotalKg
+    val amount: Double get() = cachedAmount
 }
 
 @Entity(tableName = "truck_dispatches")
@@ -1141,6 +1147,7 @@ fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatc
     val dispatchedOrders = remember(orders) { orders.filter { it.deliveryStatus == "Dispatched" } }
     val assignedIds = remember(dispatches) { dispatches.flatMap { d -> d.orderIds.split(",").mapNotNull { it.toLongOrNull() } }.toSet() }
     val available = remember(dispatchedOrders, assignedIds) { dispatchedOrders.filter { it.id !in assignedIds } }
+    val ordersById = remember(orders) { orders.associateBy { it.id } }
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
@@ -1216,8 +1223,7 @@ fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatc
             }
         }
         items(dispatches, key = { "dispatch-${it.id}" }) { dispatch ->
-            val linked = remember(orders, dispatch.orderIds) {
-                val ordersById = orders.associateBy { it.id }
+            val linked = remember(ordersById, dispatch.orderIds) {
                 dispatch.orderIds.split(",").mapNotNull { it.toLongOrNull() }
                     .mapNotNull { ordersById[it] }
             }
