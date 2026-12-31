@@ -425,6 +425,7 @@ fun BrokerApp(dao: BrokerDao) {
             entries = masterEntries.toList(),
             mills = (millNames + masterValues("Mill")).distinct().sorted(),
             brandsByMillGrain = availableBrandsByMillGrain,
+            grainsByMill = grainsByMill,
             onAdd = ::addMasterEntry,
             onRemove = ::removeMasterEntry,
             onDismiss = { showMasterData = false }
@@ -826,6 +827,7 @@ fun MasterDataDialog(
     entries: List<String>,
     mills: List<String>,
     brandsByMillGrain: Map<String, Map<String, List<String>>>,
+    grainsByMill: Map<String, List<String>>,
     onAdd: (String, String, String) -> Unit,
     onRemove: (String) -> Unit,
     onDismiss: () -> Unit
@@ -835,14 +837,17 @@ fun MasterDataDialog(
     var scopeGrain by remember { mutableStateOf("") }
     var grainValue by remember { mutableStateOf("") }
     var value by remember { mutableStateOf("") }
-    val categories = listOf("Customer", "Mill", "Brand + grain")
+    val categories = listOf("Customer", "Mill", "Grain", "Brand + grain")
     val storageCategory = if (category == "Brand + grain") "Brand" else category
-    val millGrains = brandsByMillGrain[selectedMill].orEmpty().keys.sorted()
+    val millGrains = (grainsByMill[selectedMill].orEmpty() + brandsByMillGrain[selectedMill].orEmpty().keys).distinct().sorted()
     val visible = remember(entries, storageCategory, selectedMill, scopeGrain) {
         entries.filter { entry ->
             val parts = entry.split("|", limit = 4)
-            if (storageCategory == "Brand") parts.size == 4 && parts[0] == "Brand" && parts[1] == selectedMill && parts[2] == scopeGrain
-            else parts.size == 3 && parts[0] == storageCategory && parts[1].isEmpty()
+            when (storageCategory) {
+                "Brand" -> parts.size == 4 && parts[0] == "Brand" && parts[1] == selectedMill && parts[2] == scopeGrain
+                "Grain" -> parts.size == 3 && parts[0] == "Grain" && parts[1] == selectedMill
+                else -> parts.size == 3 && parts[0] == storageCategory && parts[1].isEmpty()
+            }
         }.sortedBy { it.substringAfterLast("|").lowercase(Locale.ROOT) }
     }
     AlertDialog(
@@ -852,7 +857,7 @@ fun MasterDataDialog(
             Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState())) {
                 Text("Register grains and brands separately for each mill. The same grain or brand name can be used by multiple mills without mixing their lists.", style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     categories.forEach { item ->
                         FilterChip(selected = category == item, onClick = { category = item; value = "" }, label = { Text(item) })
                     }
@@ -868,6 +873,14 @@ fun MasterDataDialog(
                         value = ""
                     }, modifier = Modifier.fillMaxWidth()) { Text("Add brand for mill and grain") }
                     Text("Brands registered for $selectedMill / ${if (scopeGrain.isBlank()) "selected grain" else scopeGrain}", style = MaterialTheme.typography.titleSmall)
+                } else if (category == "Grain") {
+                    SuggestionField("Mill", selectedMill, mills, onRemove = {}) { selectedMill = it }
+                    OutlinedTextField(value, { value = it }, label = { Text("Grain name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Button(enabled = selectedMill.isNotBlank() && value.isNotBlank(), onClick = {
+                        onAdd("Grain", selectedMill, value.trim())
+                        value = ""
+                    }, modifier = Modifier.fillMaxWidth()) { Text("Add grain for mill") }
+                    Text("Grains registered for $selectedMill", style = MaterialTheme.typography.titleSmall)
                 } else {
                     OutlinedTextField(value, { value = it }, label = { Text("New ${category.lowercase()} name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     Button(enabled = value.isNotBlank(), onClick = { onAdd(storageCategory, "", value); value = "" }, modifier = Modifier.fillMaxWidth()) {
@@ -879,6 +892,8 @@ fun MasterDataDialog(
                 if (category == "Brand + grain") {
                     if (mills.isNotEmpty()) SuggestionField("Filter by mill", selectedMill, mills, onRemove = {}) { selectedMill = it; scopeGrain = "" }
                     if (millGrains.isNotEmpty()) SuggestionField("Show brands for grain", scopeGrain, millGrains, onRemove = {}) { scopeGrain = it }
+                } else if (category == "Grain" && mills.isNotEmpty()) {
+                    SuggestionField("Filter by mill", selectedMill, mills, onRemove = {}) { selectedMill = it }
                 }
                 if (visible.isEmpty()) Text("No saved entries in this category.", style = MaterialTheme.typography.bodySmall)
                 visible.forEach { entry ->
