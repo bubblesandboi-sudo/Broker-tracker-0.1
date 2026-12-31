@@ -689,8 +689,9 @@ fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit,
 @Composable
 fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, onAddForMill: (String) -> Unit) {
     var subTab by remember { mutableIntStateOf(0) }
-    val mills = orders.map { it.millName.ifBlank { it.brandMill } }.filter { it.isNotBlank() }.distinct().sorted()
-    val pending = orders.filter { it.deliveryStatus == "Pending" }
+    val ordersByMill = remember(orders) { orders.filter { it.millName.isNotBlank() || it.brandMill.isNotBlank() }.groupBy { it.millName.ifBlank { it.brandMill } } }
+    val mills = remember(ordersByMill) { ordersByMill.keys.sorted() }
+    val pending = remember(orders) { orders.filter { it.deliveryStatus == "Pending" } }
     val dispatches by dao.observeTruckDispatches().collectAsState(initial = emptyList())
     Column(Modifier.fillMaxSize()) {
         Text("Mill register", style = MaterialTheme.typography.headlineSmall)
@@ -702,7 +703,7 @@ fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, onAddForMill: (String)
         if (subTab == 0) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
                 items(mills, key = { it }) { mill ->
-                    val millOrders = orders.filter { (it.millName.ifBlank { it.brandMill }) == mill }
+                    val millOrders = ordersByMill[mill].orEmpty()
                     val millPending = millOrders.filter { it.deliveryStatus == "Pending" }
                     ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                         Text(mill, style = MaterialTheme.typography.titleMedium)
@@ -718,7 +719,7 @@ fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, onAddForMill: (String)
             Text("Only Pending orders are included. Dispatched and Delivered orders are excluded.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
                 items(mills, key = { it }) { mill ->
-                    val millPending = pending.filter { (it.millName.ifBlank { it.brandMill }) == mill }
+                    val millPending = ordersByMill[mill].orEmpty().filter { it.deliveryStatus == "Pending" }
                     val kg = millPending.sumOf { it.totalKg }
                     ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
                         Text(mill, style = MaterialTheme.typography.titleMedium)
@@ -744,9 +745,9 @@ fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatc
     var phone by remember { mutableStateOf("") }
     var dispatchDate by remember { mutableStateOf(today()) }
     val selectedIds = remember { mutableStateListOf<Long>() }
-    val dispatchedOrders = orders.filter { it.deliveryStatus == "Dispatched" }
-    val assignedIds = dispatches.flatMap { d -> d.orderIds.split(",").mapNotNull { it.toLongOrNull() } }.toSet()
-    val available = dispatchedOrders.filter { it.id !in assignedIds }
+    val dispatchedOrders = remember(orders) { orders.filter { it.deliveryStatus == "Dispatched" } }
+    val assignedIds = remember(dispatches) { dispatches.flatMap { d -> d.orderIds.split(",").mapNotNull { it.toLongOrNull() } }.toSet() }
+    val available = remember(dispatchedOrders, assignedIds) { dispatchedOrders.filter { it.id !in assignedIds } }
     Column(Modifier.fillMaxSize()) {
         Text("Compile a truck load", style = MaterialTheme.typography.titleLarge)
         Text("Select orders already marked Dispatched, then record the truck and driver details.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
@@ -810,6 +811,7 @@ fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatc
 
 @Composable
 fun PaymentsScreen(orders: List<OrderEntity>, entries: List<PaymentEntity>) {
+    val ordersById = remember(orders) { orders.associateBy { it.id } }
     val received=entries.filter { it.partyType=="CUSTOMER_RECEIPT" }.sumOf { it.amount }
     val paid=entries.filter { it.partyType=="MILL_PAYMENT" }.sumOf { it.amount }
     Text("Payment summary", style=MaterialTheme.typography.headlineSmall)
@@ -818,7 +820,7 @@ fun PaymentsScreen(orders: List<OrderEntity>, entries: List<PaymentEntity>) {
     Text("Transaction history", style=MaterialTheme.typography.titleMedium)
     LazyColumn {
         items(entries, key={it.id}) { p ->
-            val order=orders.find { it.id==p.orderId }
+            val order=ordersById[p.orderId]
             ListItem(
                 headlineContent={Text("${if(p.partyType=="CUSTOMER_RECEIPT") "Received" else "Paid to mill"} • ${money(p.amount)}")},
                 supportingContent={Text("${order?.customer ?: p.partyName} • ${p.paymentDate} • ${p.method}\nLast updated: ${p.lastUpdated}")}
