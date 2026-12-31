@@ -13,8 +13,21 @@ android {
         applicationId = "com.grainbroker.tracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        // GitHub Actions run numbers make each CI APK an installable upgrade.
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 48) + 1
+        versionName = "1.1"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            val stableKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+            if (!stableKeystorePath.isNullOrBlank()) {
+                storeFile = file(stableKeystorePath)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "brokertracker"
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: ""
+            }
+        }
     }
 
     buildFeatures {
