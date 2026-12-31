@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -676,6 +677,7 @@ fun Field(label: String, value: String, change: (String) -> Unit) {
     OutlinedTextField(value, change, label = { Text(label) }, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), singleLine = true)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit, onEdit: (OrderEntity) -> Unit, onDelete: (OrderEntity) -> Unit) {
     val scope = rememberCoroutineScope()
@@ -803,6 +805,7 @@ fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, rangeStart: String?, r
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatchEntity>, dao: BrokerDao) {
     val scope = rememberCoroutineScope()
@@ -823,7 +826,7 @@ fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatc
         if (available.isEmpty()) {
             Text("No unassigned dispatched orders. Mark an order as Dispatched from its order details first.", style = MaterialTheme.typography.bodySmall)
         } else {
-            val unassignedHeight = (available.size * 76 + 16).coerceIn(180, 440).dp
+            val unassignedHeight = (available.size * 76 + 16).coerceIn(150, 280).dp
             LazyColumn(Modifier.fillMaxWidth().height(unassignedHeight), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(available, key = { it.id }) { order ->
                     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
