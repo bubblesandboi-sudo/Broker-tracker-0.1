@@ -810,6 +810,16 @@ fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatc
 }
 
 @Composable
+fun Metric(label: String, value: String) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.titleLarge)
+        }
+    }
+}
+
+@Composable
 fun PaymentsScreen(orders: List<OrderEntity>, entries: List<PaymentEntity>) {
     val ordersById = remember(orders) { orders.associateBy { it.id } }
     val received=entries.filter { it.partyType=="CUSTOMER_RECEIPT" }.sumOf { it.amount }
