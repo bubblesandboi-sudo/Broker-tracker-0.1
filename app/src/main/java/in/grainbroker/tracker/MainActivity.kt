@@ -336,41 +336,124 @@ fun BrokerApp(dao: BrokerDao) {
 }
 
 @Composable
-fun Dashboard(orders: List<OrderEntity>, dao: BrokerDao) {
-    val scope = rememberCoroutineScope()
-    var totalReceived by remember { mutableDoubleStateOf(0.0) }
-    var totalMillPaid by remember { mutableDoubleStateOf(0.0) }
-    var outstanding by remember { mutableDoubleStateOf(0.0) }
-    LaunchedEffect(orders) {
-        totalReceived = orders.sumOf { dao.received(it.id) }
-        totalMillPaid = orders.sumOf { dao.paidToMill(it.id) }
-        outstanding = orders.sumOf { (it.amount - dao.received(it.id)).coerceAtLeast(0.0) }
+fun Dashboard(orders: List<OrderEntity>, payments: List<PaymentEntity>) {
+    var selectedOverview by remember { mutableStateOf<String?>(null) }
+    val pending = remember(orders) { orders.filter { it.deliveryStatus == "Pending" } }
+    val dispatched = remember(orders) { orders.filter { it.deliveryStatus == "Dispatched" } }
+    val delivered = remember(orders) { orders.filter { it.deliveryStatus == "Delivered" } }
+    val receipts = remember(payments) { payments.filter { it.partyType == "CUSTOMER_RECEIPT" } }
+    val millPayments = remember(payments) { payments.filter { it.partyType == "MILL_PAYMENT" } }
+    val receivedByOrder = remember(receipts) { receipts.groupBy { it.orderId }.mapValues { (_, rows) -> rows.sumOf { it.amount } } }
+    val totalValue = remember(orders) { orders.sumOf { it.amount } }
+    val totalReceived = remember(receipts) { receipts.sumOf { it.amount } }
+    val totalMillPaid = remember(millPayments) { millPayments.sumOf { it.amount } }
+    val outstanding = remember(orders, receipts) { orders.sumOf { (it.amount - (receivedByOrder[it.id] ?: 0.0)).coerceAtLeast(0.0) } }
+    val totalKg = remember(orders) { orders.sumOf { it.totalKg } }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Text("Business overview", style = MaterialTheme.typography.headlineSmall)
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverviewTile("Orders recorded", orders.size.toString(), "All orders", Modifier.weight(1f)) { selectedOverview = "Orders recorded" }
+            OverviewTile("Total order value", money(totalValue), "Gross order value", Modifier.weight(1f)) { selectedOverview = "Total order value" }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverviewTile("Customer payments", money(totalReceived), "Received", Modifier.weight(1f)) { selectedOverview = "Customer payments" }
+            OverviewTile("Customer outstanding", money(outstanding), "Balance due", Modifier.weight(1f)) { selectedOverview = "Customer outstanding" }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverviewTile("Payments to mills", money(totalMillPaid), "Paid out", Modifier.weight(1f)) { selectedOverview = "Payments to mills" }
+            OverviewTile("Awaiting dispatch", pending.size.toString(), "Pending orders", Modifier.weight(1f)) { selectedOverview = "Awaiting dispatch" }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OverviewTile("Pending orders", pending.size.toString(), "%.2f MT pending".format(Locale.US, pending.sumOf { it.totalKg } / 1000.0), Modifier.weight(1f)) { selectedOverview = "Pending orders" }
+            OverviewTile("Dispatched orders", dispatched.size.toString(), "%.2f MT dispatched".format(Locale.US, dispatched.sumOf { it.totalKg } / 1000.0), Modifier.weight(1f)) { selectedOverview = "Dispatched orders" }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("Recent orders", style = MaterialTheme.typography.titleMedium)
+        orders.take(5).forEach { Text("• \${it.customer} — \${it.grain}, \${it.bags} bags — \${it.orderDate}") }
+        Spacer(Modifier.height(12.dp))
     }
-    Text("Business overview", style = MaterialTheme.typography.headlineSmall)
-    Spacer(Modifier.height(12.dp))
-    Metric("Orders recorded", orders.size.toString())
-    Metric("Total order value", money(orders.sumOf { it.amount }))
-    Metric("Customer payments received", money(totalReceived))
-    Metric("Customer outstanding", money(outstanding))
-    Metric("Payments to mills", money(totalMillPaid))
-    Metric("Awaiting dispatch", orders.count { it.deliveryStatus == "Pending" }.toString())
-    Spacer(Modifier.height(12.dp))
-    Spacer(Modifier.height(12.dp))
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ElevatedCard(Modifier.weight(1f)) { Column(Modifier.padding(12.dp)) { Text("Pending orders", style = MaterialTheme.typography.titleSmall); Text(orders.count { it.deliveryStatus == "Pending" }.toString(), style = MaterialTheme.typography.headlineMedium); Text("Awaiting dispatch", style = MaterialTheme.typography.bodySmall) } }
-        ElevatedCard(Modifier.weight(1f)) { Column(Modifier.padding(12.dp)) { Text("Dispatched orders", style = MaterialTheme.typography.titleSmall); Text(orders.count { it.deliveryStatus == "Dispatched" }.toString(), style = MaterialTheme.typography.headlineMedium); Text("Truck has left mill", style = MaterialTheme.typography.bodySmall) } }
+
+    selectedOverview?.let { section ->
+        val details: List<String> = when (section) {
+            "Orders recorded" -> buildList {
+                add("Total orders: \${orders.size}")
+                add("Pending: \${pending.size} • Dispatched: \${dispatched.size} • Delivered: \${delivered.size}")
+                add("Quantity: \${orders.sumOf { it.bags }} bags • \${"%.2f".format(Locale.US, totalKg / 1000.0)} MT")
+                add("Total order value: \${money(totalValue)}")
+                add("Recent orders:")
+                orders.take(8).forEach { add("#\${it.id} • \${it.customer} • \${it.grain} • \${it.bags} bags • \${it.deliveryStatus}") }
+            }
+            "Total order value" -> listOf(
+                "Gross order value: \${money(totalValue)}",
+                "Pending value: \${money(pending.sumOf { it.amount })}",
+                "Dispatched value: \${money(dispatched.sumOf { it.amount })}",
+                "Delivered value: \${money(delivered.sumOf { it.amount })}",
+                "Total quantity: \${"%.2f".format(Locale.US, totalKg / 1000.0)} MT"
+            )
+            "Customer payments" -> buildList {
+                add("Total received: \${money(totalReceived)}")
+                add("Receipt entries: \${receipts.size}")
+                add("By customer:")
+                receipts.groupBy { it.partyName }.mapValues { (_, rows) -> rows.sumOf { it.amount } }
+                    .entries.sortedByDescending { it.value }.take(8).forEach { add("\${it.key}: \${money(it.value)}") }
+            }
+            "Customer outstanding" -> buildList {
+                add("Total outstanding: \${money(outstanding)}")
+                add("Unpaid / partially paid orders:")
+                orders.map { it to (it.amount - (receivedByOrder[it.id] ?: 0.0)).coerceAtLeast(0.0) }
+                    .filter { it.second > 0.0 }.sortedByDescending { it.second }.take(10)
+                    .forEach { (order, due) -> add("#\${order.id} • \${order.customer} • \${money(due)} due") }
+            }
+            "Payments to mills" -> buildList {
+                add("Total paid to mills: \${money(totalMillPaid)}")
+                add("Payment entries: \${millPayments.size}")
+                add("By mill:")
+                millPayments.groupBy { it.partyName }.mapValues { (_, rows) -> rows.sumOf { it.amount } }
+                    .entries.sortedByDescending { it.value }.take(8).forEach { add("\${it.key}: \${money(it.value)}") }
+            }
+            "Awaiting dispatch", "Pending orders" -> buildList {
+                add("Pending orders: \${pending.size}")
+                add("Pending quantity: \${pending.sumOf { it.bags }} bags • \${"%.2f".format(Locale.US, pending.sumOf { it.totalKg } / 1000.0)} MT")
+                add("By mill:")
+                pending.groupBy { it.millName.ifBlank { it.brandMill }.ifBlank { "Mill not specified" } }
+                    .entries.sortedByDescending { it.value.sumOf { order -> order.totalKg } }
+                    .forEach { (mill, rows) -> add("\$mill: \${rows.size} orders • \${"%.2f".format(Locale.US, rows.sumOf { it.totalKg } / 1000.0)} MT") }
+                add("Orders:")
+                pending.take(12).forEach { add("#\${it.id} • \${it.customer} • \${it.grain} • \${it.bags} bags") }
+            }
+            "Dispatched orders" -> buildList {
+                add("Dispatched orders: \${dispatched.size}")
+                add("Dispatched quantity: \${dispatched.sumOf { it.bags }} bags • \${"%.2f".format(Locale.US, dispatched.sumOf { it.totalKg } / 1000.0)} MT")
+                add("By mill:")
+                dispatched.groupBy { it.millName.ifBlank { it.brandMill }.ifBlank { "Mill not specified" } }
+                    .forEach { (mill, rows) -> add("\$mill: \${rows.size} orders • \${"%.2f".format(Locale.US, rows.sumOf { it.totalKg } / 1000.0)} MT") }
+                add("Orders:")
+                dispatched.take(12).forEach { add("#\${it.id} • \${it.customer} • \${it.grain} • \${it.bags} bags") }
+            }
+            else -> emptyList()
+        }
+        AlertDialog(
+            onDismissRequest = { selectedOverview = null },
+            title = { Text(section) },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    details.forEach { Text(it, modifier = Modifier.padding(vertical = 3.dp)) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { selectedOverview = null }) { Text("Close") } }
+        )
     }
-    Spacer(Modifier.height(12.dp))
-    Text("Recent orders", style = MaterialTheme.typography.titleMedium)
-    orders.take(5).forEach { Text("• ${it.customer} — ${it.grain}, ${it.bags} bags — ${it.orderDate}") }
 }
 
 @Composable
-fun Metric(label: String, value: String) {
-    ElevatedCard(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, modifier = Modifier.weight(1f))
-            Text(value, style = MaterialTheme.typography.titleMedium)
+private fun OverviewTile(title: String, value: String, subtitle: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    ElevatedCard(onClick = onClick, modifier = modifier.padding(vertical = 4.dp)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(value, style = MaterialTheme.typography.titleLarge)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
