@@ -124,7 +124,7 @@ fun shareBrokerData(context: android.content.Context, orders: List<OrderEntity>,
             appendLine("--------------------------------")
             appendLine("Order #${order.id} | ${order.orderDate}")
             appendLine("Customer: ${order.customer}")
-            appendLine("Grain: ${order.grain} | Mill/Brand: ${order.brandMill.ifBlank { "-" }}")
+            appendLine("Grain: ${order.grain} | Mill: ${order.millName.ifBlank { order.brandMill.ifBlank { "-" } }} | Brand: ${order.brandName.ifBlank { "-" }}")
             appendLine("Quantity: ${order.bags} bags x ${order.bagKg} kg = ${"%.2f".format(Locale.US, order.totalKg)} kg")
             appendLine("Rate: ${money(order.ratePerKg)} per kg")
             appendLine("Amount: ${money(order.amount)}")
@@ -291,7 +291,7 @@ fun OrderCard(order: OrderEntity, dao: BrokerDao, onClick: () -> Unit) {
                 Text("#${order.id}  ${order.customer}", style = MaterialTheme.typography.titleMedium)
                 Text(order.orderDate, style = MaterialTheme.typography.bodySmall)
             }
-            Text("${order.grain} • ${order.brandMill.ifBlank { "No mill specified" }}")
+            Text("${order.grain} • ${order.millName.ifBlank { order.brandMill.ifBlank { "No mill specified" } }} • ${order.brandName}")
             Text("${order.bags} bags × ${order.bagKg.toInt()} kg  |  ${money(order.amount)}")
             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Text("Payment: " + when { received >= order.amount -> "Paid"; received > 0 -> "Partial"; else -> "Unpaid" })
