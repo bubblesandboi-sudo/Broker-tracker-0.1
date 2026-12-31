@@ -163,12 +163,7 @@ private fun periodBounds(preset: String, customStart: String, customEnd: String)
     val cal = Calendar.getInstance()
     val end = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
     when (preset) {
-        "Last month" -> {
-            cal.set(Calendar.DAY_OF_MONTH, 1); cal.add(Calendar.DAY_OF_MONTH, -1)
-            val monthEnd = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
-            cal.set(Calendar.DAY_OF_MONTH, 1)
-            return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time) to monthEnd
-        }
+        "This month" -> cal.set(Calendar.DAY_OF_MONTH, 1)
         "Last 6 months" -> cal.add(Calendar.MONTH, -6)
         "Last year" -> cal.add(Calendar.YEAR, -1)
     }
@@ -368,6 +363,14 @@ fun BrokerApp(dao: BrokerDao) {
     }
 }
 
+private data class OrderSearchEntry(
+    val order: OrderEntity,
+    val customer: String,
+    val grain: String,
+    val mill: String,
+    val brand: String
+)
+
 @Composable
 fun OrdersScreen(
     orders: List<OrderEntity>,
@@ -375,15 +378,24 @@ fun OrdersScreen(
     onSelect: (OrderEntity) -> Unit
 ) {
     var search by rememberSaveable { mutableStateOf("") }
-    val filteredOrders = remember(search, orders) {
-        orders.filter {
-            search.isBlank() ||
-                it.customer.contains(search, true) ||
-                it.grain.contains(search, true) ||
-                it.brandMill.contains(search, true) ||
-                it.millName.contains(search, true) ||
-                it.brandName.contains(search, true)
+    val searchableOrders = remember(orders) {
+        orders.map { order ->
+            OrderSearchEntry(
+                order = order,
+                customer = order.customer.lowercase(Locale.ROOT),
+                grain = order.grain.lowercase(Locale.ROOT),
+                mill = (order.millName.ifBlank { order.brandMill }).lowercase(Locale.ROOT),
+                brand = order.brandName.lowercase(Locale.ROOT)
+            )
         }
+    }
+    val query = search.trim().lowercase(Locale.ROOT)
+    val filteredOrders = remember(query, searchableOrders) {
+        if (query.isEmpty()) searchableOrders.map { it.order }
+        else searchableOrders.asSequence()
+            .filter { it.customer.contains(query) || it.grain.contains(query) || it.mill.contains(query) || it.brand.contains(query) }
+            .map { it.order }
+            .toList()
     }
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(
@@ -398,7 +410,7 @@ fun OrdersScreen(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(filteredOrders, key = { it.id }) { order ->
+            items(filteredOrders, key = { it.id }, contentType = { "order" }) { order ->
                 OrderCard(order, receivedByOrder[order.id] ?: 0.0) { onSelect(order) }
             }
         }
@@ -411,7 +423,7 @@ fun PeriodFilter(preset: String, onPresetChange: (String) -> Unit, startDate: St
     Column(Modifier.fillMaxWidth()) {
         Text("Displayed period", style = MaterialTheme.typography.labelLarge)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("All time", "Last month", "Last 6 months", "Last year", "Custom range").forEach { option ->
+            listOf("All time", "This month", "Last 6 months", "Last year", "Custom range").forEach { option ->
                 FilterChip(selected = preset == option, onClick = { onPresetChange(option) }, label = { Text(option) })
             }
         }
@@ -791,17 +803,42 @@ fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit,
     }
 }
 
+private data class MillSummary(
+    val name: String,
+    val orderCount: Int,
+    val pendingOrders: List<OrderEntity>,
+    val pendingKg: Double,
+    val pendingBags: Int,
+    val brands: List<String>
+)
+
+private data class MillPlanningRow(val mill: MillSummary, val order: OrderEntity? = null)
+
 @Composable
 fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, rangeStart: String?, rangeEnd: String?, onAddForMill: (String) -> Unit) {
     var subTab by remember { mutableIntStateOf(0) }
     val ordersByMill = remember(orders) { orders.filter { it.millName.isNotBlank() || it.brandMill.isNotBlank() }.groupBy { it.millName.ifBlank { it.brandMill } } }
     val mills = remember(ordersByMill) { ordersByMill.keys.sorted() }
-    val pendingByMill = remember(ordersByMill) {
-        ordersByMill.mapValues { (_, rows) -> rows.filter { it.deliveryStatus == "Pending" } }
+    val millSummaries = remember(ordersByMill) {
+        ordersByMill.map { (mill, rows) ->
+            val pending = rows.filter { it.deliveryStatus == "Pending" }
+            MillSummary(
+                name = mill,
+                orderCount = rows.size,
+                pendingOrders = pending,
+                pendingKg = pending.sumOf { it.totalKg },
+                pendingBags = pending.sumOf { it.bags },
+                brands = rows.asSequence().flatMap { it.brandLines.asSequence() }
+                    .map { it.brand }.filter { it.isNotBlank() }.distinct().sorted().toList()
+            )
+        }.sortedBy { it.name }
     }
-    val brandNamesByMill = remember(ordersByMill) {
-        ordersByMill.mapValues { (_, rows) ->
-            rows.flatMap { it.brandLines }.map { it.brand }.filter { it.isNotBlank() }.distinct().sorted()
+    val planningRows = remember(millSummaries) {
+        buildList {
+            millSummaries.forEach { summary ->
+                add(MillPlanningRow(summary))
+                summary.pendingOrders.forEach { add(MillPlanningRow(summary, it)) }
+            }
         }
     }
     val allDispatches by dao.observeTruckDispatches().collectAsState(initial = emptyList())
@@ -815,35 +852,38 @@ fun MillScreen(orders: List<OrderEntity>, dao: BrokerDao, rangeStart: String?, r
         }
         if (subTab == 0) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                items(mills, key = { it }) { mill ->
-                    val millOrders = ordersByMill[mill].orEmpty()
-                    val millPending = pendingByMill[mill].orEmpty()
+                items(millSummaries, key = { it.name }, contentType = { "mill-summary" }) { summary ->
                     ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
-                        Text(mill, style = MaterialTheme.typography.titleMedium)
-                        Text("${millOrders.size} total orders • ${millPending.size} pending")
-                        Text("Pending tonnage: " + "%.3f".format(Locale.US, millPending.sumOf { it.totalKg } / 1000.0) + " MT")
-                        Text("Brands: " + brandNamesByMill[mill].orEmpty().joinToString().ifBlank { "No brands recorded" }, style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { onAddForMill(mill) }) { Text("Add order for this mill") }
+                        Text(summary.name, style = MaterialTheme.typography.titleMedium)
+                        Text("${summary.orderCount} total orders • ${summary.pendingOrders.size} pending")
+                        Text("Pending tonnage: " + "%.3f".format(Locale.US, summary.pendingKg / 1000.0) + " MT")
+                        Text("Brands: " + summary.brands.joinToString().ifBlank { "No brands recorded" }, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { onAddForMill(summary.name) }) { Text("Add order for this mill") }
                     } }
                 }
-                if (mills.isEmpty()) item { Text("No mills recorded yet. Add an order and enter its mill name.") }
+                if (millSummaries.isEmpty()) item { Text("No mills recorded yet. Add an order and enter its mill name.") }
             }
         } else if (subTab == 1) {
             Text("Only Pending orders are included. Dispatched and Delivered orders are excluded.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                items(mills, key = { it }) { mill ->
-                    val millPending = pendingByMill[mill].orEmpty()
-                    val kg = millPending.sumOf { it.totalKg }
-                    ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
-                        Text(mill, style = MaterialTheme.typography.titleMedium)
-                        Text("%.3f".format(Locale.US, kg / 1000.0) + " MT pending", style = MaterialTheme.typography.headlineSmall)
-                        Text("${millPending.size} pending orders • ${millPending.sumOf { it.bags }} bags")
-                        HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                        millPending.forEach { order -> Text("#${order.id} • ${order.customer} • ${order.grain} • ${order.bags} bags × ${order.bagKg.toInt()} kg") }
-                        if (millPending.isEmpty()) Text("No pending orders for this mill.")
-                    } }
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                items(planningRows, key = { row ->
+                    row.order?.let { "mill-order-${it.id}" } ?: "mill-header-${row.mill.name}"
+                }, contentType = { if (it.order == null) "mill-header" else "mill-order" }) { row ->
+                    val order = row.order
+                    if (order == null) {
+                        ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp)) {
+                            Text(row.mill.name, style = MaterialTheme.typography.titleMedium)
+                            Text("%.3f".format(Locale.US, row.mill.pendingKg / 1000.0) + " MT pending", style = MaterialTheme.typography.headlineSmall)
+                            Text("${row.mill.pendingOrders.size} pending orders • ${row.mill.pendingBags} bags")
+                        } }
+                    } else {
+                        ListItem(
+                            headlineContent = { Text("#${order.id} • ${order.customer}") },
+                            supportingContent = { Text("${order.grain} • ${order.bags} bags × ${order.bagKg.toInt()} kg") }
+                        )
+                    }
                 }
-                if (mills.isEmpty()) item { Text("No mill orders available for truck planning.") }
+                if (millSummaries.isEmpty()) item { Text("No mill orders available for truck planning.") }
             }
         } else {
             TruckDispatchScreen(orders, dispatches, dao, Modifier.weight(1f))
@@ -938,8 +978,9 @@ fun TruckDispatchScreen(orders: List<OrderEntity>, dispatches: List<TruckDispatc
         }
         items(dispatches, key = { "dispatch-${it.id}" }) { dispatch ->
             val linked = remember(orders, dispatch.orderIds) {
-                val ids = dispatch.orderIds.split(",").mapNotNull { it.toLongOrNull() }.toHashSet()
-                orders.filter { it.id in ids }
+                val ordersById = orders.associateBy { it.id }
+                dispatch.orderIds.split(",").mapNotNull { it.toLongOrNull() }
+                    .mapNotNull { ordersById[it] }
             }
             ElevatedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp)) {
