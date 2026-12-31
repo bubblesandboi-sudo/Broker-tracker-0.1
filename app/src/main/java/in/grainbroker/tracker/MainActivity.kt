@@ -196,7 +196,7 @@ fun BrokerApp(dao: BrokerDao) {
     var showAdd by remember { mutableStateOf(false) }
     var selectedMillForEntry by remember { mutableStateOf("") }
     val millNames = orders.map { it.millName.ifBlank { it.brandMill } }.filter { it.isNotBlank() }.distinct().sorted()
-    val brandsByMill = orders.filter { it.millName.isNotBlank() && it.brandName.isNotBlank() }.groupBy { it.millName }.mapValues { it.value.map { order -> order.brandName }.distinct().sorted() }
+    val brandsByMill = orders.filter { it.millName.isNotBlank() }.groupBy { it.millName }.mapValues { entry -> entry.value.flatMap { it.brandLines }.map { it.brand }.filter { it.isNotBlank() }.distinct().sorted() }
     var selected by remember { mutableStateOf<OrderEntity?>(null) }
     var editing by remember { mutableStateOf<OrderEntity?>(null) }
     var search by remember { mutableStateOf("") }
