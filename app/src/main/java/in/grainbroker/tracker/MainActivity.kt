@@ -61,6 +61,7 @@ interface BrokerDao {
     suspend fun getOrder(id: Long): OrderEntity?
     @Insert suspend fun insertOrder(order: OrderEntity): Long
     @Update suspend fun updateOrder(order: OrderEntity)
+    @Delete suspend fun deleteOrder(order: OrderEntity)
     @Query("SELECT * FROM payments WHERE orderId = :orderId ORDER BY paymentDate DESC, id DESC")
     fun observePayments(orderId: Long): kotlinx.coroutines.flow.Flow<List<PaymentEntity>>
     @Query("SELECT * FROM payments ORDER BY paymentDate DESC, id DESC")
@@ -153,6 +154,7 @@ fun BrokerApp(dao: BrokerDao) {
     var tab by remember { mutableStateOf(0) }
     var showAdd by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<OrderEntity?>(null) }
+    var editing by remember { mutableStateOf<OrderEntity?>(null) }
     var search by remember { mutableStateOf("") }
 
     val filtered = orders.filter { search.isBlank() || it.customer.contains(search, true) || it.grain.contains(search, true) || it.brandMill.contains(search, true) }
@@ -201,8 +203,18 @@ fun BrokerApp(dao: BrokerDao) {
         mills = orders.map { it.brandMill }.filter { it.isNotBlank() }.distinct().sorted(),
         onSave = { order -> scope.launch { dao.insertOrder(order); showAdd = false } }
     )
+    editing?.let { order ->
+        AddOrderDialog(initialOrder = order,
+            customers = orders.map { it.customer }.distinct().sorted(),
+            grains = orders.map { it.grain }.distinct().sorted(),
+            mills = orders.map { it.brandMill }.filter { it.isNotBlank() }.distinct().sorted(),
+            onDismiss = { editing = null },
+            onSave = { updated -> scope.launch { dao.updateOrder(updated); editing = null } })
+    }
     selected?.let { order ->
-        OrderDetailDialog(order, dao, onDismiss = { selected = null })
+        OrderDetailDialog(order, dao, onDismiss = { selected = null },
+            onEdit = { editing = it; selected = null },
+            onDelete = { scope.launch { dao.deleteOrder(it); selected = null } })
     }
 }
 
@@ -262,17 +274,17 @@ fun OrderCard(order: OrderEntity, dao: BrokerDao, onClick: () -> Unit) {
 }
 
 @Composable
-fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<String>, onDismiss: () -> Unit, onSave: (OrderEntity) -> Unit) {
-    var date by remember { mutableStateOf(today()) }
-    var customer by remember { mutableStateOf("") }
-    var grain by remember { mutableStateOf("") }
-    var mill by remember { mutableStateOf("") }
-    var bags by remember { mutableStateOf("") }
-    var bagKg by remember { mutableStateOf("30") }
-    var rate by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
+fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<String>, onDismiss: () -> Unit, onSave: (OrderEntity) -> Unit, initialOrder: OrderEntity? = null) {
+    var date by remember(initialOrder?.id) { mutableStateOf(initialOrder?.orderDate ?: today()) }
+    var customer by remember(initialOrder?.id) { mutableStateOf(initialOrder?.customer ?: "") }
+    var grain by remember(initialOrder?.id) { mutableStateOf(initialOrder?.grain ?: "") }
+    var mill by remember(initialOrder?.id) { mutableStateOf(initialOrder?.brandMill ?: "") }
+    var bags by remember(initialOrder?.id) { mutableStateOf(initialOrder?.bags?.toString() ?: "") }
+    var bagKg by remember(initialOrder?.id) { mutableStateOf(initialOrder?.bagKg?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: "30") }
+    var rate by remember(initialOrder?.id) { mutableStateOf(initialOrder?.ratePerKg?.toString() ?: "") }
+    var notes by remember(initialOrder?.id) { mutableStateOf(initialOrder?.notes ?: "") }
     val valid = customer.isNotBlank() && grain.isNotBlank() && (bags.toIntOrNull() ?: 0) > 0 && (bagKg.toDoubleOrNull() ?: 0.0) > 0 && (rate.toDoubleOrNull() ?: -1.0) >= 0
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("New order") },
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(if (initialOrder == null) "New order" else "Edit order #${initialOrder.id}") },
         text = {
             Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
                 Field("Order date (YYYY-MM-DD)", date) { date = it }
@@ -285,7 +297,7 @@ fun AddOrderDialog(customers: List<String>, grains: List<String>, mills: List<St
                 Field("Notes", notes) { notes = it }
             }
         },
-        confirmButton = { TextButton(enabled = valid, onClick = { onSave(OrderEntity(orderDate=date, customer=customer.trim(), grain=grain.trim(), brandMill=mill.trim(), bags=bags.toInt(), bagKg=bagKg.toDouble(), ratePerKg=rate.toDouble(), notes=notes, lastUpdated=today())) }) { Text("Save order") } },
+        confirmButton = { TextButton(enabled = valid, onClick = { onSave((initialOrder ?: OrderEntity(orderDate=date, customer=customer.trim(), grain=grain.trim(), brandMill=mill.trim(), bags=bags.toInt(), bagKg=bagKg.toDouble(), ratePerKg=rate.toDouble(), notes=notes, lastUpdated=today())).copy(orderDate=date, customer=customer.trim(), grain=grain.trim(), brandMill=mill.trim(), bags=bags.toInt(), bagKg=bagKg.toDouble(), ratePerKg=rate.toDouble(), notes=notes, lastUpdated=today())) }) { Text(if (initialOrder == null) "Save order" else "Save changes") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
@@ -301,7 +313,7 @@ fun SuggestionField(label: String, value: String, suggestions: List<String>, cha
     ExposedDropdownMenuBox(expanded = expanded && matches.isNotEmpty(), onExpandedChange = { expanded = it }) {
         OutlinedTextField(
             value = value,
-            onValueChange = { change(it); expanded = true },
+            onValueChange = { change(it) },
             label = { Text(label) },
             modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).menuAnchor(),
             singleLine = true,
@@ -321,7 +333,7 @@ fun Field(label: String, value: String, change: (String) -> Unit) {
 }
 
 @Composable
-fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit) {
+fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit, onEdit: (OrderEntity) -> Unit, onDelete: (OrderEntity) -> Unit) {
     val scope = rememberCoroutineScope()
     val payments by dao.observePayments(order.id).collectAsState(initial = emptyList())
     var party by remember { mutableStateOf("Customer receipt") }
@@ -330,6 +342,7 @@ fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit)
     var method by remember { mutableStateOf("Cash") }
     var note by remember { mutableStateOf("") }
     var delivery by remember { mutableStateOf(order.deliveryStatus) }
+    var confirmDelete by remember { mutableStateOf(false) }
     val received = payments.filter { it.partyType == "CUSTOMER_RECEIPT" }.sumOf { it.amount }
     val millPaid = payments.filter { it.partyType == "MILL_PAYMENT" }.sumOf { it.amount }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Order #${order.id} • ${order.customer}") },
@@ -341,6 +354,10 @@ fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit)
                 Text("Customer balance: ${money((order.amount-received).coerceAtLeast(0.0))}")
                 Text("Paid to mill: ${money(millPaid)}")
                 Text("Last order update: ${order.lastUpdated}")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onEdit(order) }, modifier = Modifier.weight(1f)) { Text("Edit order") }
+                    OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.weight(1f), colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete order") }
+                }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("Delivery status", style = MaterialTheme.typography.titleSmall)
                 Row {
@@ -373,6 +390,15 @@ fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit)
         },
         confirmButton={ TextButton(onClick=onDismiss){Text("Close")} }
     )
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete order #${order.id}?") },
+            text = { Text("This permanently deletes the order and all payment entries linked to it. This cannot be undone.") },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete(order) }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete permanently") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+        )
+    }
 }
 
 @Composable
