@@ -354,23 +354,58 @@ private val marathiUiText = mapOf(
     "Export data" to "डेटा निर्यात", "Import data" to "डेटा आयात",
     "Replace app data?" to "अॅपमधील डेटा बदलायचा?", "Replace data" to "डेटा बदला",
     "Data transfer" to "डेटा हस्तांतरण", "Backup exported successfully." to "बॅकअप यशस्वीरीत्या निर्यात झाला.",
-    "Backup imported successfully." to "बॅकअप यशस्वीरीत्या आयात झाला."
+    "Backup imported successfully." to "बॅकअप यशस्वीरीत्या आयात झाला.",
+    "Orders recorded" to "नोंदवलेल्या ऑर्डर्स", "All orders" to "सर्व ऑर्डर्स",
+    "Total order value" to "एकूण ऑर्डर मूल्य", "Gross order value" to "एकूण व्यवहार मूल्य",
+    "Received from customers" to "ग्राहकांकडून प्राप्त", "Customer outstanding" to "ग्राहकांकडील येणे",
+    "Balance due" to "बाकी रक्कम", "Pending orders" to "प्रलंबित ऑर्डर्स",
+    "Dispatched orders" to "पाठवलेल्या ऑर्डर्स", "pending" to "प्रलंबित",
+    "Recent orders" to "अलीकडील ऑर्डर्स", "Total orders:" to "एकूण ऑर्डर्स:",
+    "Pending:" to "प्रलंबित:", "Dispatched:" to "पाठवलेले:", "Delivered:" to "वितरित:",
+    "Quantity:" to "प्रमाण:", "Total quantity:" to "एकूण प्रमाण:",
+    "Total order value:" to "एकूण ऑर्डर मूल्य:", "Pending value:" to "प्रलंबित रक्कम:",
+    "Dispatched value:" to "पाठवलेली रक्कम:", "Delivered value:" to "वितरित रक्कम:",
+    "Total quantity" to "एकूण प्रमाण", "Total received:" to "एकूण प्राप्त:",
+    "Payment entries:" to "पेमेंट नोंदी:", "By customer:" to "ग्राहकानुसार:",
+    "Total outstanding:" to "एकूण येणे:", "Unpaid / partially paid orders:" to "न भरलेल्या / अंशतः भरलेल्या ऑर्डर्स:",
+    "due" to "बाकी", "Awaiting dispatch" to "पाठवणीसाठी प्रतीक्षेत",
+    "Pending quantity:" to "प्रलंबित प्रमाण:", "By mill:" to "मिलनुसार:",
+    "Mill not specified" to "मिल नमूद केलेली नाही", "Orders:" to "ऑर्डर्स:",
+    "Gross order value:" to "एकूण व्यवहार मूल्य:", "Order value:" to "ऑर्डर मूल्य:",
+    "No mill specified" to "मिल नमूद केलेली नाही", "No brands recorded" to "ब्रँडची नोंद नाही",
+    "total orders" to "एकूण ऑर्डर्स", "pending orders" to "प्रलंबित ऑर्डर्स",
+    "pending tonnage" to "प्रलंबित वजन", "pending bags" to "प्रलंबित पोती",
+    "No saved entries in this category." to "या प्रकारात कोणत्याही नोंदी जतन केलेल्या नाहीत.",
+    "Each line has its own grain, brand, bag count and rate. The same brand name can therefore be used for different grains." to "प्रत्येक ओळीत स्वतंत्र धान्य, ब्रँड, पोत्यांची संख्या आणि दर असतो. त्यामुळे वेगवेगळ्या धान्यांसाठी एकच ब्रँड नाव वापरता येते.",
+    "Register grains and brands separately for each mill. The same grain or brand name can be used by multiple mills without mixing their lists." to "प्रत्येक मिलसाठी धान्य आणि ब्रँड स्वतंत्रपणे नोंदवा. वेगवेगळ्या मिलमध्ये एकच धान्य किंवा ब्रँड नाव वापरले तरी त्यांच्या याद्या एकत्र होणार नाहीत.",
+    "This permanently deletes the order and all payment entries linked to it. This cannot be undone." to "यामुळे ऑर्डर आणि त्याच्याशी संबंधित सर्व पेमेंट नोंदी कायमच्या हटवल्या जातील. ही कृती पूर्ववत करता येणार नाही.",
+    "Unassigned dispatched orders" to "नियुक्त न केलेल्या पाठवलेल्या ऑर्डर्स",
+    "No unassigned dispatched orders. Mark an order as Dispatched from its order details first." to "नियुक्त करण्यासाठी पाठवलेल्या ऑर्डर्स नाहीत. प्रथम ऑर्डरच्या तपशीलातून तिची स्थिती पाठवलेली अशी बदला.",
+    "Select orders already marked Dispatched, then record the truck and driver details." to "आधीच पाठवलेली म्हणून चिन्हांकित केलेल्या ऑर्डर्स निवडा आणि ट्रक व चालकाची माहिती नोंदवा.",
+    "No truck loads compiled yet." to "अजून कोणतेही ट्रक लोड तयार केलेले नाहीत.",
+    "Saved truck loads" to "जतन केलेले ट्रक लोड", "Truck licence plate" to "ट्रक क्रमांक",
+    "Driver phone number" to "चालकाचा फोन क्रमांक", "Payment entries" to "पेमेंट नोंदी",
+    "Transaction history" to "व्यवहार इतिहास", "Payment" to "पेमेंट",
+    "Share business data" to "व्यवसायाची माहिती शेअर करा",
+    "Export failed:" to "निर्यात अयशस्वी:", "Import failed:" to "आयात अयशस्वी:",
+    "English" to "इंग्रजी", "Marathi" to "मराठी", "Settings" to "सेटिंग्ज",
+    "Language" to "भाषा", "More options" to "अधिक पर्याय"
 )
 private fun translateUiText(value: String, marathi: Boolean): String {
     if (!marathi) return value
-    marathiUiText[value]?.let { return it }
     var translated = value
     marathiUiText.entries.sortedByDescending { it.key.length }.forEach { (english, local) ->
-        if (english.endsWith(":") || english == "Mark paid" || english == "Save truck dispatch") {
-            translated = translated.replace(english, local)
-        }
+        translated = translated.replace(english, local)
     }
     translated = translated
         .replace(" bags", " पोती")
         .replace(" orders", " ऑर्डर्स")
-        .replace(" pending", " प्रलंबित")
         .replace(" kg", " किलो")
         .replace(" MT", " मेट्रिक टन")
+    val devanagariDigits = charArrayOf('०','१','२','३','४','५','६','७','८','९')
+    translated = translated.map { ch ->
+        if (ch in '0'..'9') devanagariDigits[ch - '0'] else ch
+    }.joinToString("")
     return translated
 }
 
@@ -560,6 +595,7 @@ fun BrokerApp(dao: BrokerDao, db: BrokerDb) {
     var selected by remember { mutableStateOf<OrderEntity?>(null) }
     var editing by remember { mutableStateOf<OrderEntity?>(null) }
     var marathi by remember { mutableStateOf(context.getSharedPreferences("broker_settings", android.content.Context.MODE_PRIVATE).getBoolean("marathi_ui", false)) }
+    var overviewMenuExpanded by remember { mutableStateOf(false) }
     var pendingImport by remember { mutableStateOf<BrokerBackup?>(null) }
     var importMessage by remember { mutableStateOf<String?>(null) }
     val dispatches by dao.observeTruckDispatches().collectAsState(initial = emptyList())
@@ -616,16 +652,43 @@ fun BrokerApp(dao: BrokerDao, db: BrokerDb) {
                     IconButton(onClick = { darkMode = !darkMode; context.getSharedPreferences("broker_settings", android.content.Context.MODE_PRIVATE).edit().putBoolean("dark_mode", darkMode).apply() }) {
                         Icon(if (darkMode) Icons.Default.LightMode else Icons.Default.DarkMode, contentDescription = "Toggle dark mode")
                     }
-                    IconButton(onClick = { createBackup.launch("T_Broker_Tracker_Backup_${today()}.json") }) {
-                        Icon(Icons.Default.FileUpload, contentDescription = "Export data")
+                    if (tab == 0) {
+                        Box {
+                            IconButton(onClick = { overviewMenuExpanded = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = translateUiText("More options", marathi))
+                            }
+                            DropdownMenu(
+                                expanded = overviewMenuExpanded,
+                                onDismissRequest = { overviewMenuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Export data") },
+                                    leadingIcon = { Icon(Icons.Default.FileUpload, contentDescription = null) },
+                                    onClick = {
+                                        overviewMenuExpanded = false
+                                        createBackup.launch("T_Broker_Tracker_Backup_${today()}.json")
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Import data") },
+                                    leadingIcon = { Icon(Icons.Default.FileDownload, contentDescription = null) },
+                                    onClick = {
+                                        overviewMenuExpanded = false
+                                        openBackup.launch(arrayOf("application/json", "text/json", "text/plain"))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (marathi) "English" else "Marathi") },
+                                    leadingIcon = { Icon(Icons.Default.Language, contentDescription = null) },
+                                    onClick = {
+                                        overviewMenuExpanded = false
+                                        marathi = !marathi
+                                        context.getSharedPreferences("broker_settings", android.content.Context.MODE_PRIVATE).edit().putBoolean("marathi_ui", marathi).apply()
+                                    }
+                                )
+                            }
+                        }
                     }
-                    IconButton(onClick = { openBackup.launch(arrayOf("application/json", "text/json", "text/plain")) }) {
-                        Icon(Icons.Default.FileDownload, contentDescription = "Import data")
-                    }
-                    TextButton(onClick = {
-                        marathi = !marathi
-                        context.getSharedPreferences("broker_settings", android.content.Context.MODE_PRIVATE).edit().putBoolean("marathi_ui", marathi).apply()
-                    }) { Text(if (marathi) "English" else "मराठी") }
                     IconButton(onClick = { shareBrokerData(context, orders, allPayments) }) {
                         Icon(Icons.Default.Share, contentDescription = "Share business data")
                     }
