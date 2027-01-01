@@ -1057,7 +1057,7 @@ fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit,
                     Text("• ${line.grain.ifBlank { order.grain }} — ${line.brand}: ${line.bags} bags × ${line.bagKg} kg @ ${money(line.ratePerKg)}/kg")
                 }
                 Text("Order value: ${money(order.amount)}")
-                Text("Customer received: ${money(received)}")
+                Text("Payments received: ${money(received)}")
                 Text("Customer balance: ${money((order.amount-received).coerceAtLeast(0.0))}")
                 Text("Last order update: ${order.lastUpdated}")
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1295,7 +1295,8 @@ fun Metric(label: String, value: String) {
 @Composable
 
 /* OPTIONAL FEATURE: DATA GRAPH
- * Remove this composable, its navigation item and tab == 4 route to remove the feature.
+ * This complete block (data class, aggregation helpers and screen) is self-contained.
+ * Remove it together with its navigation item and tab == 4 route to remove the feature.
  * It has no database schema changes and does not affect order processing.
  */
 private data class GrainGraphPoint(val key: String, val label: String, val bags: Int, val kilograms: Double)
