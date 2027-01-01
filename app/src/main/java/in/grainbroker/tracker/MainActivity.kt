@@ -180,8 +180,8 @@ private fun periodBounds(preset: String, customStart: String, customEnd: String)
 private fun money(v: Double) = "₹" + "%,.2f".format(Locale("en","IN"), v)
 
 fun shareBrokerData(context: android.content.Context, orders: List<OrderEntity>, payments: List<PaymentEntity>) {
-    val received = payments.filter { it.partyType == "CUSTOMER_RECEIPT" }.sumOf { it.amount }
-    val millPaid = payments.filter { it.partyType == "MILL_PAYMENT" }.sumOf { it.amount }
+    val customerReceipts = payments.filter { it.partyType == "CUSTOMER_RECEIPT" }
+    val received = customerReceipts.sumOf { it.amount }
     val total = orders.sumOf { it.amount }
     val paymentsByOrder = payments.groupBy { it.orderId }
     val outstanding = orders.sumOf { order ->
@@ -195,9 +195,8 @@ fun shareBrokerData(context: android.content.Context, orders: List<OrderEntity>,
         appendLine("--------------------------------")
         appendLine("Orders: ${orders.size}")
         appendLine("Total order value: ${money(total)}")
-        appendLine("Customer receipts: ${money(received)}")
+        appendLine("Payments: ${money(received)}")
         appendLine("Customer outstanding: ${money(outstanding)}")
-        appendLine("Paid to mills: ${money(millPaid)}")
         appendLine()
         appendLine("ORDER REGISTER")
         orders.sortedByDescending { it.orderDate }.forEach { order ->
@@ -212,7 +211,7 @@ fun shareBrokerData(context: android.content.Context, orders: List<OrderEntity>,
             appendLine("Amount: ${money(order.amount)}")
             appendLine("Delivery: ${order.deliveryStatus}")
             if (order.notes.isNotBlank()) appendLine("Notes: ${order.notes}")
-            val orderPayments = paymentsByOrder[order.id].orEmpty().sortedBy { it.paymentDate }
+            val orderPayments = paymentsByOrder[order.id].orEmpty().filter { it.partyType == "CUSTOMER_RECEIPT" }.sortedBy { it.paymentDate }
             if (orderPayments.isNotEmpty()) {
                 appendLine("Payments:")
                 orderPayments.forEach { p -> appendLine("  ${p.paymentDate} | ${p.partyType.replace("_", " ")} | ${money(p.amount)} | ${p.method}") }
@@ -386,8 +385,9 @@ fun BrokerApp(dao: BrokerDao) {
         (millNames + masterValues("Mill") + grainsByMill.keys).map { it.trim() }
             .filter { it.isNotBlank() }.distinct().sorted()
     }
-    val receivedByOrder = remember(periodPayments) {
-        periodPayments.asSequence().filter { it.partyType == "CUSTOMER_RECEIPT" }
+    // Payment status is lifetime-to-date and independent of the global date filter.
+    val receivedByOrder = remember(allPayments) {
+        allPayments.asSequence().filter { it.partyType == "CUSTOMER_RECEIPT" }
             .groupBy { it.orderId }.mapValues { (_, rows) -> rows.sumOf { it.amount } }
     }
     var selected by remember { mutableStateOf<OrderEntity?>(null) }
@@ -432,6 +432,8 @@ fun BrokerApp(dao: BrokerDao) {
                 NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.ReceiptLong, null) }, label = { Text("Orders") })
                 NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.AccountBalanceWallet, null) }, label = { Text("Payments") })
                 NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Default.Factory, null) }, label = { Text("Mills") })
+                // OPTIONAL FEATURE: remove this item and the matching tab == 4 route to remove Data Graph.
+                NavigationBarItem(selected = tab == 4, onClick = { tab = 4 }, icon = { Icon(Icons.Default.BarChart, null) }, label = { Text("Data Graph") })
             }
         }
     ) { pad ->
@@ -442,9 +444,30 @@ fun BrokerApp(dao: BrokerDao) {
                 tabStateHolder.SaveableStateProvider(tab) {
                     when (tab) {
                         0 -> Dashboard(periodOrders, periodPayments)
-                        1 -> OrdersScreen(periodOrders, receivedByOrder, onSelect = { selected = it }, onManageMasterData = { showMasterData = true })
+                        1 -> OrdersScreen(
+                            periodOrders,
+                            receivedByOrder,
+                            onSelect = { selected = it },
+                            onManageMasterData = { showMasterData = true },
+                            onMarkPaid = { order, due ->
+                                scope.launch {
+                                    dao.insertPayment(PaymentEntity(
+                                        orderId = order.id,
+                                        partyType = "CUSTOMER_RECEIPT",
+                                        partyName = order.customer,
+                                        amount = due,
+                                        paymentDate = today(),
+                                        method = "Quick mark paid",
+                                        note = "Full outstanding balance marked paid from order list",
+                                        lastUpdated = today()
+                                    ))
+                                }
+                            }
+                        )
                         2 -> PaymentsScreen(periodOrders, periodPayments)
                         3 -> MillScreen(periodOrders, dao, rangeStart, rangeEnd, onAddForMill = { mill -> selectedMillForEntry = mill; showAdd = true })
+                        // OPTIONAL FEATURE: this screen is isolated from order and payment workflows.
+                        4 -> DataGraphScreen(periodOrders, rangeStart, rangeEnd)
                     }
                 }
             }
@@ -525,7 +548,8 @@ fun OrdersScreen(
     orders: List<OrderEntity>,
     receivedByOrder: Map<Long, Double>,
     onSelect: (OrderEntity) -> Unit,
-    onManageMasterData: () -> Unit
+    onManageMasterData: () -> Unit,
+    onMarkPaid: (OrderEntity, Double) -> Unit
 ) {
     var search by rememberSaveable { mutableStateOf("") }
     var menuExpanded by remember { mutableStateOf(false) }
@@ -576,7 +600,7 @@ fun OrdersScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(filteredOrders, key = { it.id }, contentType = { "order" }) { order ->
-                OrderCard(order, receivedByOrder[order.id] ?: 0.0) { onSelect(order) }
+                OrderCard(order, receivedByOrder[order.id] ?: 0.0, onClick = { onSelect(order) }, onMarkPaid = { due -> onMarkPaid(order, due) })
             }
         }
     }
@@ -622,11 +646,9 @@ fun Dashboard(orders: List<OrderEntity>, payments: List<PaymentEntity>) {
     val dispatched = remember(orders) { orders.filter { it.deliveryStatus == "Dispatched" } }
     val delivered = remember(orders) { orders.filter { it.deliveryStatus == "Delivered" } }
     val receipts = remember(payments) { payments.filter { it.partyType == "CUSTOMER_RECEIPT" } }
-    val millPayments = remember(payments) { payments.filter { it.partyType == "MILL_PAYMENT" } }
     val receivedByOrder = remember(receipts) { receipts.groupBy { it.orderId }.mapValues { (_, rows) -> rows.sumOf { it.amount } } }
     val totalValue = remember(orders) { orders.sumOf { it.amount } }
     val totalReceived = remember(receipts) { receipts.sumOf { it.amount } }
-    val totalMillPaid = remember(millPayments) { millPayments.sumOf { it.amount } }
     val outstanding = remember(orders, receipts) { orders.sumOf { (it.amount - (receivedByOrder[it.id] ?: 0.0)).coerceAtLeast(0.0) } }
     val totalKg = remember(orders) { orders.sumOf { it.totalKg } }
 
@@ -638,12 +660,8 @@ fun Dashboard(orders: List<OrderEntity>, payments: List<PaymentEntity>) {
             OverviewTile("Total order value", money(totalValue), "Gross order value", Modifier.weight(1f)) { selectedOverview = "Total order value" }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OverviewTile("Customer payments", money(totalReceived), "Received", Modifier.weight(1f)) { selectedOverview = "Customer payments" }
+            OverviewTile("Payments", money(totalReceived), "Received from customers", Modifier.weight(1f)) { selectedOverview = "Payments" }
             OverviewTile("Customer outstanding", money(outstanding), "Balance due", Modifier.weight(1f)) { selectedOverview = "Customer outstanding" }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OverviewTile("Payments to mills", money(totalMillPaid), "Paid out", Modifier.weight(1f)) { selectedOverview = "Payments to mills" }
-            OverviewTile("Awaiting dispatch", pending.size.toString(), "Pending orders", Modifier.weight(1f)) { selectedOverview = "Awaiting dispatch" }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OverviewTile("Pending orders", pending.size.toString(), "%.2f MT pending".format(Locale.US, pending.sumOf { it.totalKg } / 1000.0), Modifier.weight(1f)) { selectedOverview = "Pending orders" }
@@ -672,9 +690,9 @@ fun Dashboard(orders: List<OrderEntity>, payments: List<PaymentEntity>) {
                 "Delivered value: ${money(delivered.sumOf { it.amount })}",
                 "Total quantity: ${"%.2f".format(Locale.US, totalKg / 1000.0)} MT"
             )
-            "Customer payments" -> buildList {
+            "Payments" -> buildList {
                 add("Total received: ${money(totalReceived)}")
-                add("Receipt entries: ${receipts.size}")
+                add("Payment entries: ${receipts.size}")
                 add("By customer:")
                 receipts.groupBy { it.partyName }.mapValues { (_, rows) -> rows.sumOf { it.amount } }
                     .entries.sortedByDescending { it.value }.take(8).forEach { add("${it.key}: ${money(it.value)}") }
@@ -685,13 +703,6 @@ fun Dashboard(orders: List<OrderEntity>, payments: List<PaymentEntity>) {
                 orders.map { it to (it.amount - (receivedByOrder[it.id] ?: 0.0)).coerceAtLeast(0.0) }
                     .filter { it.second > 0.0 }.sortedByDescending { it.second }.take(10)
                     .forEach { (order, due) -> add("#${order.id} • ${order.customer} • ${money(due)} due") }
-            }
-            "Payments to mills" -> buildList {
-                add("Total paid to mills: ${money(totalMillPaid)}")
-                add("Payment entries: ${millPayments.size}")
-                add("By mill:")
-                millPayments.groupBy { it.partyName }.mapValues { (_, rows) -> rows.sumOf { it.amount } }
-                    .entries.sortedByDescending { it.value }.take(8).forEach { add("${it.key}: ${money(it.value)}") }
             }
             "Awaiting dispatch", "Pending orders" -> buildList {
                 add("Pending orders: ${pending.size}")
@@ -739,7 +750,7 @@ private fun OverviewTile(title: String, value: String, subtitle: String, modifie
 }
 
 @Composable
-fun OrderCard(order: OrderEntity, received: Double, onClick: () -> Unit) {
+fun OrderCard(order: OrderEntity, received: Double, onClick: () -> Unit, onMarkPaid: (Double) -> Unit) {
     ElevatedCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -754,6 +765,10 @@ fun OrderCard(order: OrderEntity, received: Double, onClick: () -> Unit) {
                 Text("Delivery: ${order.deliveryStatus}")
             }
             Text("Last updated: ${order.lastUpdated}", style = MaterialTheme.typography.bodySmall)
+            val due = (order.amount - received).coerceAtLeast(0.0)
+            Button(onClick = { onMarkPaid(due) }, enabled = due > 0.009, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Text(if (due > 0.009) "Mark paid • ${money(due)}" else "Paid")
+            }
         }
     }
 }
@@ -1025,7 +1040,6 @@ fun Field(label: String, value: String, change: (String) -> Unit) {
 fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit, onEdit: (OrderEntity) -> Unit, onDelete: (OrderEntity) -> Unit) {
     val scope = rememberCoroutineScope()
     val payments by dao.observePayments(order.id).collectAsState(initial = emptyList())
-    var party by remember { mutableStateOf("Customer receipt") }
     var amount by remember { mutableStateOf("") }
     var date by remember { mutableStateOf(today()) }
     var method by remember { mutableStateOf("Cash") }
@@ -1033,7 +1047,6 @@ fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit,
     var delivery by remember { mutableStateOf(order.deliveryStatus) }
     var confirmDelete by remember { mutableStateOf(false) }
     val received = payments.filter { it.partyType == "CUSTOMER_RECEIPT" }.sumOf { it.amount }
-    val millPaid = payments.filter { it.partyType == "MILL_PAYMENT" }.sumOf { it.amount }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Order #${order.id} • ${order.customer}") },
         text = {
             Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
@@ -1046,7 +1059,6 @@ fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit,
                 Text("Order value: ${money(order.amount)}")
                 Text("Customer received: ${money(received)}")
                 Text("Customer balance: ${money((order.amount-received).coerceAtLeast(0.0))}")
-                Text("Paid to mill: ${money(millPaid)}")
                 Text("Last order update: ${order.lastUpdated}")
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { onEdit(order) }, modifier = Modifier.weight(1f)) { Text("Edit order") }
@@ -1062,24 +1074,19 @@ fun OrderDetailDialog(order: OrderEntity, dao: BrokerDao, onDismiss: () -> Unit,
                 Button(onClick={ scope.launch { dao.updateOrder(order.copy(deliveryStatus=delivery,lastUpdated=today())); onDismiss() } }, modifier=Modifier.fillMaxWidth()) { Text("Save delivery status") }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("Add payment entry", style = MaterialTheme.typography.titleSmall)
-                Row {
-                    listOf("Customer receipt", "Mill payment").forEach { p ->
-                        FilterChip(selected=party==p,onClick={party=p},label={Text(p)},modifier=Modifier.padding(end=4.dp))
-                    }
-                }
                 Field("Amount (₹)", amount) { amount=it }
                 DateField("Payment date", date) { date=it }
                 Field("Method (Cash / UPI / Bank)", method) { method=it }
                 Field("Reference / note", note) { note=it }
                 Button(enabled=(amount.toDoubleOrNull() ?: 0.0)>0, onClick={
                     scope.launch {
-                        dao.insertPayment(PaymentEntity(orderId=order.id,partyType=if(party=="Customer receipt") "CUSTOMER_RECEIPT" else "MILL_PAYMENT",partyName=if(party=="Customer receipt") order.customer else order.brandMill,amount=amount.toDouble(),paymentDate=date,method=method,note=note,lastUpdated=today()))
+                        dao.insertPayment(PaymentEntity(orderId=order.id,partyType="CUSTOMER_RECEIPT",partyName=order.customer,amount=amount.toDouble(),paymentDate=date,method=method,note=note,lastUpdated=today()))
                         amount=""; note=""
                     }
                 }, modifier=Modifier.fillMaxWidth()) { Text("Record payment") }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("Payment history", style = MaterialTheme.typography.titleSmall)
-                payments.forEach { p -> Text("${p.paymentDate} • ${p.partyType.replace("_"," ")} • ${money(p.amount)} • ${p.method}") }
+                payments.filter { it.partyType == "CUSTOMER_RECEIPT" }.forEach { p -> Text("${p.paymentDate} • Payment • ${money(p.amount)} • ${p.method}") }
             }
         },
         confirmButton={ TextButton(onClick=onDismiss){Text("Close")} }
@@ -1286,38 +1293,171 @@ fun Metric(label: String, value: String) {
 }
 
 @Composable
+
+/* OPTIONAL FEATURE: DATA GRAPH
+ * Remove this composable, its navigation item and tab == 4 route to remove the feature.
+ * It has no database schema changes and does not affect order processing.
+ */
+private data class GrainGraphPoint(val key: String, val label: String, val bags: Int, val kilograms: Double)
+
+private fun graphBucket(date: String, mode: String): Pair<String, String> {
+    val calendar = Calendar.getInstance().apply { time = Date(millisFromDate(date)) }
+    return when (mode) {
+        "week" -> {
+            calendar.firstDayOfWeek = Calendar.MONDAY
+            calendar.set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+            val key = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(calendar.time)
+            key to SimpleDateFormat("dd MMM", Locale.US).format(calendar.time)
+        }
+        "month" -> {
+            calendar.set(Calendar.DAY_OF_MONTH, 1)
+            val key = SimpleDateFormat("yyyy-MM", Locale.US).format(calendar.time)
+            key to SimpleDateFormat("MMM yy", Locale.US).format(calendar.time)
+        }
+        else -> date to SimpleDateFormat("dd MMM", Locale.US).format(Date(millisFromDate(date)))
+    }
+}
+
+private fun grainGraphPoints(orders: List<OrderEntity>, grain: String): List<GrainGraphPoint> {
+    val rows = orders.flatMap { order ->
+        order.brandLines.filter { (it.grain.ifBlank { order.grain }).equals(grain, ignoreCase = true) }
+            .map { line -> Triple(order.orderDate, line.bags, line.bags * line.bagKg) }
+    }
+    if (rows.isEmpty()) return emptyList()
+    val first = rows.minOf { millisFromDate(it.first) }
+    val last = rows.maxOf { millisFromDate(it.first) }
+    val spanDays = ((last - first) / 86_400_000L).toInt()
+    val mode = if (spanDays <= 31) "day" else if (spanDays <= 365) "week" else "month"
+    return rows.groupBy { graphBucket(it.first, mode) }
+        .toSortedMap(compareBy<Pair<String, String>> { it.first })
+        .map { (bucket, values) ->
+            GrainGraphPoint(bucket.first, bucket.second, values.sumOf { it.second }, values.sumOf { it.third })
+        }
+}
+
+@Composable
+fun DataGraphScreen(orders: List<OrderEntity>, rangeStart: String?, rangeEnd: String?) {
+    val grains = remember(orders) {
+        orders.flatMap { order -> order.brandLines.map { it.grain.ifBlank { order.grain } } }
+            .map { it.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+    }
+    var selectedGrain by rememberSaveable { mutableStateOf("") }
+    var selectedUnit by rememberSaveable { mutableStateOf("MT") }
+    var grainMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(grains) {
+        if (selectedGrain !in grains) selectedGrain = grains.firstOrNull().orEmpty()
+    }
+    val points = remember(orders, selectedGrain) { grainGraphPoints(orders, selectedGrain) }
+    val values = remember(points, selectedUnit) {
+        points.map { point ->
+            when (selectedUnit) {
+                "Bags" -> point.bags.toDouble()
+                "kg" -> point.kilograms
+                else -> point.kilograms / 1000.0
+            }
+        }
+    }
+    val maximum = (values.maxOrNull() ?: 0.0).coerceAtLeast(1.0)
+    val average = if (values.isEmpty()) 0.0 else values.average()
+    val from = rangeStart ?: orders.minOfOrNull { it.orderDate }
+    val to = rangeEnd ?: orders.maxOfOrNull { it.orderDate }
+    val rangeLabel = if (from == null || to == null) "No order dates available" else "$from to $to"
+    val unitLabel = if (selectedUnit == "MT") "metric tonnes" else selectedUnit
+    val gridColor = MaterialTheme.colorScheme.outlineVariant
+    val barColor = MaterialTheme.colorScheme.primary
+    val averageColor = MaterialTheme.colorScheme.tertiary
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Text("Data Graph", style = MaterialTheme.typography.headlineSmall)
+        Text("Order quantity by grain over time", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ElevatedCard(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Time range", style = MaterialTheme.typography.labelLarge)
+                Text(rangeLabel, style = MaterialTheme.typography.bodyMedium)
+                Text("Grain", style = MaterialTheme.typography.labelLarge)
+                Box {
+                    OutlinedButton(onClick = { grainMenu = true }, enabled = grains.isNotEmpty()) {
+                        Text(selectedGrain.ifBlank { "Select grain" })
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                    }
+                    DropdownMenu(expanded = grainMenu, onDismissRequest = { grainMenu = false }) {
+                        grains.forEach { grain ->
+                            DropdownMenuItem(text = { Text(grain) }, onClick = { selectedGrain = grain; grainMenu = false })
+                        }
+                    }
+                }
+                Text("Quantity scale", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("Bags", "kg", "MT").forEach { unit ->
+                        FilterChip(selected = selectedUnit == unit, onClick = { selectedUnit = unit }, label = { Text(unit) })
+                    }
+                }
+                HorizontalDivider()
+                if (points.isEmpty()) {
+                    Text("No orders for this grain in the selected time range.", style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    Text("Quantity ordered", style = MaterialTheme.typography.titleMedium)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("0", style = MaterialTheme.typography.labelSmall)
+                        Text("%.2f".format(Locale.US, maximum), style = MaterialTheme.typography.labelSmall)
+                    }
+                    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(190.dp)) {
+                        val left = 2.dp.toPx()
+                        val right = size.width - 2.dp.toPx()
+                        val top = 8.dp.toPx()
+                        val bottom = size.height - 8.dp.toPx()
+                        for (line in 0..4) {
+                            val y = top + (bottom - top) * line / 4f
+                            drawLine(gridColor, androidx.compose.ui.geometry.Offset(left, y), androidx.compose.ui.geometry.Offset(right, y), strokeWidth = 1.dp.toPx())
+                        }
+                        val slot = (right - left) / points.size.coerceAtLeast(1)
+                        values.forEachIndexed { index, value ->
+                            val fraction = (value / maximum).toFloat().coerceIn(0f, 1f)
+                            val barHeight = (bottom - top) * fraction
+                            val barWidth = slot * 0.58f
+                            val x = left + slot * index + (slot - barWidth) / 2f
+                            drawRect(barColor, topLeft = androidx.compose.ui.geometry.Offset(x, bottom - barHeight), size = androidx.compose.ui.geometry.Size(barWidth, barHeight))
+                        }
+                        val avgY = bottom - ((average / maximum).toFloat().coerceIn(0f, 1f) * (bottom - top))
+                        drawLine(averageColor, androidx.compose.ui.geometry.Offset(left, avgY), androidx.compose.ui.geometry.Offset(right, avgY), strokeWidth = 2.dp.toPx())
+                    }
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                        points.forEach { point ->
+                            Text(point.label, modifier = Modifier.width(52.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    Text("Average per time interval: ${"%.2f".format(Locale.US, average)} $unitLabel", style = MaterialTheme.typography.bodySmall)
+                    Text("Total: ${"%.2f".format(Locale.US, values.sum())} $unitLabel • ${points.sumOf { it.bags }} bags", style = MaterialTheme.typography.titleSmall)
+                    Text("Bars show the quantity ordered in each interval. The horizontal line shows the average.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+// END OPTIONAL DATA GRAPH
+
 fun PaymentsScreen(orders: List<OrderEntity>, entries: List<PaymentEntity>) {
     val ordersById = remember(orders) { orders.associateBy { it.id } }
-    val received = remember(entries) { entries.asSequence().filter { it.partyType == "CUSTOMER_RECEIPT" }.sumOf { it.amount } }
-    val paid = remember(entries) { entries.asSequence().filter { it.partyType == "MILL_PAYMENT" }.sumOf { it.amount } }
+    val customerPayments = remember(entries) { entries.filter { it.partyType == "CUSTOMER_RECEIPT" } }
+    val received = remember(customerPayments) { customerPayments.sumOf { it.amount } }
     Column(Modifier.fillMaxSize()) {
-    Text("Payments", style = MaterialTheme.typography.headlineSmall)
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Payment status", style = MaterialTheme.typography.titleMedium)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Customer receipts", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(money(received), style = MaterialTheme.typography.titleSmall)
-            }
-            HorizontalDivider()
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Mill payments", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(money(paid), style = MaterialTheme.typography.titleSmall)
+        Text("Payments", style = MaterialTheme.typography.headlineSmall)
+        ElevatedCard(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Payments received", style = MaterialTheme.typography.titleMedium)
+                Text(money(received), style = MaterialTheme.typography.headlineSmall)
+                Text("${customerPayments.size} payment entries in the selected period", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-    }
-    Text("Transaction history", style=MaterialTheme.typography.titleMedium)
-    LazyColumn(Modifier.weight(1f)) {
-        items(entries, key={it.id}) { p ->
-            val order=ordersById[p.orderId]
-            ListItem(
-                headlineContent={Text("${if(p.partyType=="CUSTOMER_RECEIPT") "Received" else "Paid to mill"} • ${money(p.amount)}")},
-                supportingContent={Text("${order?.customer ?: p.partyName} • ${p.paymentDate} • ${p.method}\nLast updated: ${p.lastUpdated}")}
-            )
-            HorizontalDivider()
+        Text("Transaction history", style = MaterialTheme.typography.titleMedium)
+        LazyColumn(Modifier.weight(1f)) {
+            items(customerPayments, key = { it.id }) { payment ->
+                val order = ordersById[payment.orderId]
+                ListItem(
+                    headlineContent = { Text("Payment • ${money(payment.amount)}") },
+                    supportingContent = { Text("${order?.customer ?: payment.partyName} • ${payment.paymentDate} • ${payment.method}\nLast updated: ${payment.lastUpdated}") }
+                )
+                HorizontalDivider()
+            }
         }
-    }
     }
 }
