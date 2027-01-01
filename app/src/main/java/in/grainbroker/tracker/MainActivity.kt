@@ -1435,6 +1435,7 @@ fun DataGraphScreen(orders: List<OrderEntity>, rangeStart: String?, rangeEnd: St
 }
 // END OPTIONAL DATA GRAPH
 
+@Composable
 fun PaymentsScreen(orders: List<OrderEntity>, entries: List<PaymentEntity>) {
     val ordersById = remember(orders) { orders.associateBy { it.id } }
     val customerPayments = remember(entries) { entries.filter { it.partyType == "CUSTOMER_RECEIPT" } }
