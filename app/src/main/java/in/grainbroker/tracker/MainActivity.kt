@@ -781,6 +781,7 @@ fun BrokerApp(dao: BrokerDao, db: BrokerDb) {
         )
     }
     }
+    }
 }
 
 private data class OrderSearchEntry(
