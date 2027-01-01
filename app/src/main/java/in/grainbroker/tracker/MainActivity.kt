@@ -853,7 +853,6 @@ fun OrdersScreen(
             }
         }
     }
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
