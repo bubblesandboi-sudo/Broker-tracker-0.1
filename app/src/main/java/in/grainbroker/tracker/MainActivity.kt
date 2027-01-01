@@ -1,8 +1,11 @@
 package com.grainbroker.tracker
 import android.os.Bundle
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,12 +15,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.Text as MaterialText
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.room.*
@@ -101,6 +108,12 @@ interface BrokerDao {
     @Query("SELECT * FROM truck_dispatches ORDER BY dispatchDate DESC, id DESC")
     fun observeTruckDispatches(): kotlinx.coroutines.flow.Flow<List<TruckDispatchEntity>>
     @Insert suspend fun insertTruckDispatch(dispatch: TruckDispatchEntity): Long
+    @Query("DELETE FROM payments") suspend fun clearPayments()
+    @Query("DELETE FROM truck_dispatches") suspend fun clearTruckDispatches()
+    @Query("DELETE FROM orders") suspend fun clearOrders()
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertOrders(rows: List<OrderEntity>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertPayments(rows: List<PaymentEntity>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertTruckDispatches(rows: List<TruckDispatchEntity>)
     @Query("SELECT COALESCE(SUM(amount),0) FROM payments WHERE orderId=:id AND partyType='CUSTOMER_RECEIPT'")
     suspend fun received(id: Long): Double
     @Query("SELECT COALESCE(SUM(amount),0) FROM payments WHERE orderId=:id AND partyType='MILL_PAYMENT'")
@@ -226,17 +239,171 @@ fun shareBrokerData(context: android.content.Context, orders: List<OrderEntity>,
     context.startActivity(Intent.createChooser(intent, "Share business data"))
 }
 
+private data class BrokerBackup(
+    val orders: List<OrderEntity>,
+    val payments: List<PaymentEntity>,
+    val dispatches: List<TruckDispatchEntity>,
+    val masterEntries: List<String>,
+    val hiddenSuggestions: List<String>
+)
+private fun encodeBrokerBackup(
+    orders: List<OrderEntity>, payments: List<PaymentEntity>, dispatches: List<TruckDispatchEntity>,
+    masterEntries: List<String>, hiddenSuggestions: List<String>
+): String {
+    fun orderJson(o: OrderEntity) = JSONObject().apply {
+        put("id",o.id); put("orderDate",o.orderDate); put("customer",o.customer); put("grain",o.grain)
+        put("brandMill",o.brandMill); put("bags",o.bags); put("bagKg",o.bagKg); put("ratePerKg",o.ratePerKg)
+        put("deliveryStatus",o.deliveryStatus); put("notes",o.notes); put("lastUpdated",o.lastUpdated)
+        put("millName",o.millName); put("brandName",o.brandName); put("brandDetails",o.brandDetails)
+    }
+    fun paymentJson(p: PaymentEntity) = JSONObject().apply {
+        put("id",p.id); put("orderId",p.orderId); put("partyType",p.partyType); put("partyName",p.partyName)
+        put("amount",p.amount); put("paymentDate",p.paymentDate); put("method",p.method); put("note",p.note); put("lastUpdated",p.lastUpdated)
+    }
+    fun dispatchJson(d: TruckDispatchEntity) = JSONObject().apply {
+        put("id",d.id); put("truckPlate",d.truckPlate); put("driverPhone",d.driverPhone); put("orderIds",d.orderIds)
+        put("dispatchDate",d.dispatchDate); put("lastUpdated",d.lastUpdated)
+    }
+    return JSONObject().apply {
+        put("format", "T_BROKER_TRACKER_BACKUP")
+        put("version", 1)
+        put("createdAt", today())
+        put("orders", JSONArray().apply { orders.forEach { put(orderJson(it)) } })
+        put("payments", JSONArray().apply { payments.forEach { put(paymentJson(it)) } })
+        put("dispatches", JSONArray().apply { dispatches.forEach { put(dispatchJson(it)) } })
+        put("masterEntries", JSONArray(masterEntries))
+        put("hiddenSuggestions", JSONArray(hiddenSuggestions))
+    }.toString(2)
+}
+private fun decodeBrokerBackup(raw: String): BrokerBackup {
+    val root = JSONObject(raw)
+    require(root.optString("format") == "T_BROKER_TRACKER_BACKUP") { "This is not a T's Broker Tracker backup." }
+    require(root.optInt("version") == 1) { "Unsupported backup version." }
+    fun array(key: String) = root.optJSONArray(key) ?: JSONArray()
+    val orders = (0 until array("orders").length()).map { i ->
+        val o = array("orders").getJSONObject(i)
+        OrderEntity(
+            id=o.getLong("id"), orderDate=o.getString("orderDate"), customer=o.getString("customer"),
+            grain=o.getString("grain"), brandMill=o.optString("brandMill"), bags=o.getInt("bags"),
+            bagKg=o.getDouble("bagKg"), ratePerKg=o.getDouble("ratePerKg"),
+            deliveryStatus=o.optString("deliveryStatus","Pending"), notes=o.optString("notes"),
+            lastUpdated=o.getString("lastUpdated"), millName=o.optString("millName"),
+            brandName=o.optString("brandName"), brandDetails=o.optString("brandDetails")
+        )
+    }
+    val payments = (0 until array("payments").length()).map { i ->
+        val p=array("payments").getJSONObject(i)
+        PaymentEntity(
+            id=p.getLong("id"), orderId=p.getLong("orderId"), partyType=p.getString("partyType"),
+            partyName=p.getString("partyName"), amount=p.getDouble("amount"), paymentDate=p.getString("paymentDate"),
+            method=p.getString("method"), note=p.optString("note"), lastUpdated=p.getString("lastUpdated")
+        )
+    }
+    val dispatches = (0 until array("dispatches").length()).map { i ->
+        val d=array("dispatches").getJSONObject(i)
+        TruckDispatchEntity(
+            id=d.getLong("id"), truckPlate=d.getString("truckPlate"), driverPhone=d.getString("driverPhone"),
+            orderIds=d.getString("orderIds"), dispatchDate=d.getString("dispatchDate"), lastUpdated=d.getString("lastUpdated")
+        )
+    }
+    val orderIds = orders.map { it.id }.toSet()
+    require(payments.all { it.orderId in orderIds }) { "Backup contains a payment linked to a missing order." }
+    require(orders.map { it.id }.distinct().size == orders.size) { "Backup contains duplicate order IDs." }
+    require(payments.map { it.id }.distinct().size == payments.size) { "Backup contains duplicate payment IDs." }
+    require(dispatches.map { it.id }.distinct().size == dispatches.size) { "Backup contains duplicate dispatch IDs." }
+    return BrokerBackup(
+        orders, payments, dispatches,
+        (0 until array("masterEntries").length()).map { array("masterEntries").getString(it) },
+        (0 until array("hiddenSuggestions").length()).map { array("hiddenSuggestions").getString(it) }
+    )
+}
+
+private val marathiUiText = mapOf(
+    "Overview" to "आढावा", "Orders" to "ऑर्डर्स", "Payments" to "पेमेंट्स", "Mills" to "मिल्स",
+    "Business overview" to "व्यवसायाचा आढावा", "Recent orders" to "अलीकडील ऑर्डर्स",
+    "Displayed period" to "दर्शविलेला कालावधी", "All time" to "संपूर्ण कालावधी", "This month" to "या महिन्यात",
+    "Last 6 months" to "मागील ६ महिने", "Last year" to "मागील वर्ष", "Custom range" to "सानुकूल कालावधी",
+    "Select" to "निवडा", "Cancel" to "रद्द करा", "Close" to "बंद करा", "Done" to "पूर्ण",
+    "Confirm" to "पुष्टी करा", "Save" to "जतन करा", "Search customer, grain or mill" to "ग्राहक, धान्य किंवा मिल शोधा",
+    "Manage customers, grains, mills & brands" to "ग्राहक, धान्य, मिल आणि ब्रँड व्यवस्थापित करा",
+    "Manage master data" to "मास्टर डेटा व्यवस्थापन", "New order" to "नवीन ऑर्डर", "Edit order" to "ऑर्डर संपादित करा",
+    "Delete order" to "ऑर्डर हटवा", "Save order" to "ऑर्डर जतन करा", "Save changes" to "बदल जतन करा",
+    "Grain and brand lines" to "धान्य आणि ब्रँड तपशील", "Add another grain / brand" to "आणखी धान्य / ब्रँड जोडा",
+    "Brand name" to "ब्रँडचे नाव", "Grain name" to "धान्याचे नाव", "Add brand for mill and grain" to "मिल आणि धान्यासाठी ब्रँड जोडा",
+    "Add grain for mill" to "मिलसाठी धान्य जोडा", "Add order for this mill" to "या मिलसाठी ऑर्डर जोडा",
+    "Mill register" to "मिल नोंदवही", "Mill orders" to "मिल ऑर्डर्स", "Truck planning" to "ट्रक नियोजन",
+    "Dispatched" to "पाठवलेले", "Pending" to "प्रलंबित", "Delivered" to "वितरित",
+    "Only Pending orders are included. Dispatched and Delivered orders are excluded." to "फक्त प्रलंबित ऑर्डर्स समाविष्ट आहेत. पाठवलेल्या आणि वितरित ऑर्डर्स वगळल्या आहेत.",
+    "Payments received" to "प्राप्त पेमेंट्स", "Transaction history" to "व्यवहार इतिहास", "Payment history" to "पेमेंट इतिहास",
+    "Record payment" to "पेमेंट नोंदवा", "Add payment entry" to "पेमेंट नोंद जोडा", "Payment date" to "पेमेंट तारीख",
+    "Amount (₹)" to "रक्कम (₹)", "Method (Cash / UPI / Bank)" to "पद्धत (रोख / UPI / बँक)",
+    "Reference / note" to "संदर्भ / नोंद", "Delivery status" to "डिलिव्हरी स्थिती",
+    "Save delivery status" to "डिलिव्हरी स्थिती जतन करा", "Order value:" to "ऑर्डर मूल्य:",
+    "Payments received:" to "प्राप्त पेमेंट्स:", "Customer balance:" to "ग्राहक शिल्लक:",
+    "Last order update:" to "ऑर्डरचे शेवटचे अद्यतन:", "Last updated:" to "शेवटचे अद्यतन:",
+    "Payment:" to "पेमेंट:", "Delivery:" to "डिलिव्हरी:", "Mill:" to "मिल:",
+    "Brands:" to "ब्रँड:", "Paid" to "भरले", "Partial" to "अंशतः भरले", "Unpaid" to "थकित",
+    "Mark paid" to "पूर्ण भरले", "Truck licence plate" to "ट्रक क्रमांक", "Driver phone number" to "चालकाचा फोन क्रमांक",
+    "Dispatch date" to "पाठवण्याची तारीख", "Compile a truck load" to "ट्रक लोड तयार करा",
+    "Saved truck loads" to "जतन केलेले ट्रक लोड", "Save truck dispatch" to "ट्रक पाठवणी जतन करा",
+    "No truck loads compiled yet." to "अजून कोणतेही ट्रक लोड तयार केलेले नाहीत.",
+    "No mills recorded yet. Add an order and enter its mill name." to "अजून कोणतीही मिल नोंदलेली नाही. ऑर्डर जोडा आणि मिलचे नाव भरा.",
+    "No mill orders available for truck planning." to "ट्रक नियोजनासाठी मिल ऑर्डर्स उपलब्ध नाहीत.",
+    "Add" to "जोडा", "Delete permanently" to "कायमचे हटवा", "Remove" to "काढा",
+    "Start date must be on or before end date." to "सुरुवातीची तारीख शेवटच्या तारखेच्या आधी किंवा त्याच दिवशी असावी.",
+    "Export data" to "डेटा निर्यात", "Import data" to "डेटा आयात",
+    "Replace app data?" to "अॅपमधील डेटा बदलायचा?", "Replace data" to "डेटा बदला",
+    "Data transfer" to "डेटा हस्तांतरण", "Backup exported successfully." to "बॅकअप यशस्वीरीत्या निर्यात झाला.",
+    "Backup imported successfully." to "बॅकअप यशस्वीरीत्या आयात झाला."
+)
+private fun translateUiText(value: String, marathi: Boolean): String {
+    if (!marathi) return value
+    marathiUiText[value]?.let { return it }
+    var translated = value
+    marathiUiText.entries.sortedByDescending { it.key.length }.forEach { (english, local) ->
+        if (english.endsWith(":") || english == "Mark paid" || english == "Save truck dispatch") {
+            translated = translated.replace(english, local)
+        }
+    }
+    translated = translated
+        .replace(" bags", " पोती")
+        .replace(" orders", " ऑर्डर्स")
+        .replace(" pending", " प्रलंबित")
+        .replace(" kg", " किलो")
+        .replace(" MT", " मेट्रिक टन")
+    return translated
+}
+
+@Composable
+fun Text(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.bodyLarge,
+    color: Color = Color.Unspecified,
+    textAlign: TextAlign? = null
+) {
+    MaterialText(
+        text = translateUiText(text, LocalMarathiUi.current),
+        modifier = modifier,
+        style = style,
+        color = color,
+        textAlign = textAlign
+    )
+}
+private val LocalMarathiUi = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val dao = BrokerDb.get(this).dao()
-        setContent { BrokerApp(dao) }
+        val db = BrokerDb.get(this)
+        val dao = db.dao()
+        setContent { BrokerApp(dao, db) }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BrokerApp(dao: BrokerDao) {
+fun BrokerApp(dao: BrokerDao, db: BrokerDb) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val orders by dao.observeOrders().collectAsState(initial = emptyList())
@@ -392,6 +559,37 @@ fun BrokerApp(dao: BrokerDao) {
     }
     var selected by remember { mutableStateOf<OrderEntity?>(null) }
     var editing by remember { mutableStateOf<OrderEntity?>(null) }
+    var marathi by remember { mutableStateOf(context.getSharedPreferences("broker_settings", android.content.Context.MODE_PRIVATE).getBoolean("marathi_ui", false)) }
+    var pendingImport by remember { mutableStateOf<BrokerBackup?>(null) }
+    var importMessage by remember { mutableStateOf<String?>(null) }
+    val dispatches by dao.observeTruckDispatches().collectAsState(initial = emptyList())
+    val createBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val json = encodeBrokerBackup(orders, allPayments, dispatches, masterEntries.toList(), hiddenSuggestions.toList())
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(json) }
+                        ?: throw IllegalStateException("Could not open the selected backup file.")
+                    importMessage = "Backup exported successfully."
+                } catch (e: Exception) {
+                    importMessage = "Export failed: ${e.message ?: "unknown error"}"
+                }
+            }
+        }
+    }
+    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val json = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: throw IllegalStateException("Could not read the selected file.")
+                    pendingImport = decodeBrokerBackup(json)
+                } catch (e: Exception) {
+                    importMessage = "Import failed: ${e.message ?: "invalid backup file"}"
+                }
+            }
+        }
+    }
 
     val baseColors = if (darkMode) darkColorScheme() else lightColorScheme()
     val polishedColors = baseColors.copy(
@@ -399,6 +597,7 @@ fun BrokerApp(dao: BrokerDao) {
         secondary = if (darkMode) androidx.compose.ui.graphics.Color(0xFF9FB3C8) else androidx.compose.ui.graphics.Color(0xFF627D98),
         surfaceVariant = if (darkMode) androidx.compose.ui.graphics.Color(0xFF293541) else androidx.compose.ui.graphics.Color(0xFFF1F4F7)
     )
+    androidx.compose.runtime.CompositionLocalProvider(LocalMarathiUi provides marathi) {
     MaterialTheme(colorScheme = polishedColors, shapes = Shapes(
         extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
         small = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
@@ -417,6 +616,16 @@ fun BrokerApp(dao: BrokerDao) {
                     IconButton(onClick = { darkMode = !darkMode; context.getSharedPreferences("broker_settings", android.content.Context.MODE_PRIVATE).edit().putBoolean("dark_mode", darkMode).apply() }) {
                         Icon(if (darkMode) Icons.Default.LightMode else Icons.Default.DarkMode, contentDescription = "Toggle dark mode")
                     }
+                    IconButton(onClick = { createBackup.launch("T_Broker_Tracker_Backup_${today()}.json") }) {
+                        Icon(Icons.Default.FileUpload, contentDescription = "Export data")
+                    }
+                    IconButton(onClick = { openBackup.launch(arrayOf("application/json", "text/json", "text/plain")) }) {
+                        Icon(Icons.Default.FileDownload, contentDescription = "Import data")
+                    }
+                    TextButton(onClick = {
+                        marathi = !marathi
+                        context.getSharedPreferences("broker_settings", android.content.Context.MODE_PRIVATE).edit().putBoolean("marathi_ui", marathi).apply()
+                    }) { Text(if (marathi) "English" else "मराठी") }
                     IconButton(onClick = { shareBrokerData(context, orders, allPayments) }) {
                         Icon(Icons.Default.Share, contentDescription = "Share business data")
                     }
@@ -432,8 +641,6 @@ fun BrokerApp(dao: BrokerDao) {
                 NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.ReceiptLong, null) }, label = { Text("Orders") })
                 NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.AccountBalanceWallet, null) }, label = { Text("Payments") })
                 NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Default.Factory, null) }, label = { Text("Mills") })
-                // OPTIONAL FEATURE: remove this item and the matching tab == 4 route to remove Data Graph.
-                NavigationBarItem(selected = tab == 4, onClick = { tab = 4 }, icon = { Icon(Icons.Default.BarChart, null) }, label = { Text("Data Graph") })
             }
         }
     ) { pad ->
@@ -466,8 +673,6 @@ fun BrokerApp(dao: BrokerDao) {
                         )
                         2 -> PaymentsScreen(periodOrders, periodPayments)
                         3 -> MillScreen(periodOrders, dao, rangeStart, rangeEnd, onAddForMill = { mill -> selectedMillForEntry = mill; showAdd = true })
-                        // OPTIONAL FEATURE: this screen is isolated from order and payment workflows.
-                        4 -> DataGraphScreen(periodOrders, rangeStart, rangeEnd)
                     }
                 }
             }
@@ -513,6 +718,49 @@ fun BrokerApp(dao: BrokerDao) {
             onEdit = { editing = it; selected = null },
             onDelete = { scope.launch { dao.deleteOrder(it); selected = null } })
     }
+    pendingImport?.let { backup ->
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text("Replace app data?") },
+            text = { Text("This backup contains ${backup.orders.size} orders, ${backup.payments.size} payments and ${backup.dispatches.size} truck dispatches. Importing will replace all current records and master-data suggestions on this device. Export a current backup first if you may need the existing data.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingImport = null
+                    scope.launch {
+                        try {
+                            db.withTransaction {
+                                dao.clearPayments()
+                                dao.clearTruckDispatches()
+                                dao.clearOrders()
+                                if (backup.orders.isNotEmpty()) dao.insertOrders(backup.orders)
+                                if (backup.payments.isNotEmpty()) dao.insertPayments(backup.payments)
+                                if (backup.dispatches.isNotEmpty()) dao.insertTruckDispatches(backup.dispatches)
+                            }
+                            masterEntries.clear()
+                            masterEntries.addAll(backup.masterEntries)
+                            hiddenSuggestions.clear()
+                            hiddenSuggestions.addAll(backup.hiddenSuggestions)
+                            masterPrefs.edit().putStringSet("entries", backup.masterEntries.toSet()).apply()
+                            suggestionPrefs.edit().putStringSet("hidden", backup.hiddenSuggestions.toSet()).apply()
+                            importMessage = "Backup imported successfully."
+                        } catch (e: Exception) {
+                            importMessage = "Import failed: ${e.message ?: "unknown error"}"
+                        }
+                    }
+                }) { Text("Replace data") }
+            },
+            dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("Cancel") } }
+        )
+    }
+    importMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { importMessage = null },
+            title = { Text("Data transfer") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { importMessage = null }) { Text("OK") } }
+        )
+    }
+
     pendingDeleteConfirmation?.let { confirmation ->
         AlertDialog(
             onDismissRequest = { pendingDeleteConfirmation = null },
@@ -603,6 +851,7 @@ fun OrdersScreen(
                 OrderCard(order, receivedByOrder[order.id] ?: 0.0, onClick = { onSelect(order) }, onMarkPaid = { due -> onMarkPaid(order, due) })
             }
         }
+    }
     }
 }
 
@@ -1292,147 +1541,7 @@ fun Metric(label: String, value: String) {
     }
 }
 
-/* OPTIONAL FEATURE: DATA GRAPH
- * This complete block (data class, aggregation helpers and screen) is self-contained.
- * Remove it together with its navigation item and tab == 4 route to remove the feature.
- * It has no database schema changes and does not affect order processing.
- */
-private data class GrainGraphPoint(val key: String, val label: String, val bags: Int, val kilograms: Double)
 
-private fun graphBucket(date: String, mode: String): Pair<String, String> {
-    val calendar = Calendar.getInstance().apply { time = Date(millisFromDate(date)) }
-    return when (mode) {
-        "week" -> {
-            calendar.firstDayOfWeek = Calendar.MONDAY
-            calendar.set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
-            val key = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(calendar.time)
-            key to SimpleDateFormat("dd MMM", Locale.US).format(calendar.time)
-        }
-        "month" -> {
-            calendar.set(Calendar.DAY_OF_MONTH, 1)
-            val key = SimpleDateFormat("yyyy-MM", Locale.US).format(calendar.time)
-            key to SimpleDateFormat("MMM yy", Locale.US).format(calendar.time)
-        }
-        else -> date to SimpleDateFormat("dd MMM", Locale.US).format(Date(millisFromDate(date)))
-    }
-}
-
-private fun grainGraphPoints(orders: List<OrderEntity>, grain: String): List<GrainGraphPoint> {
-    val rows = orders.flatMap { order ->
-        order.brandLines.filter { (it.grain.ifBlank { order.grain }).equals(grain, ignoreCase = true) }
-            .map { line -> Triple(order.orderDate, line.bags, line.bags * line.bagKg) }
-    }
-    if (rows.isEmpty()) return emptyList()
-    val first = rows.minOf { millisFromDate(it.first) }
-    val last = rows.maxOf { millisFromDate(it.first) }
-    val spanDays = ((last - first) / 86_400_000L).toInt()
-    val mode = if (spanDays <= 31) "day" else if (spanDays <= 365) "week" else "month"
-    return rows.groupBy { graphBucket(it.first, mode) }
-        .toSortedMap(compareBy<Pair<String, String>> { it.first })
-        .map { (bucket, values) ->
-            GrainGraphPoint(bucket.first, bucket.second, values.sumOf { it.second }, values.sumOf { it.third })
-        }
-}
-
-@Composable
-fun DataGraphScreen(orders: List<OrderEntity>, rangeStart: String?, rangeEnd: String?) {
-    val grains = remember(orders) {
-        orders.flatMap { order -> order.brandLines.map { it.grain.ifBlank { order.grain } } }
-            .map { it.trim() }.filter { it.isNotBlank() }.distinct().sorted()
-    }
-    var selectedGrain by rememberSaveable { mutableStateOf("") }
-    var selectedUnit by rememberSaveable { mutableStateOf("MT") }
-    var grainMenu by remember { mutableStateOf(false) }
-    LaunchedEffect(grains) {
-        if (selectedGrain !in grains) selectedGrain = grains.firstOrNull().orEmpty()
-    }
-    val points = remember(orders, selectedGrain) { grainGraphPoints(orders, selectedGrain) }
-    val values = remember(points, selectedUnit) {
-        points.map { point ->
-            when (selectedUnit) {
-                "Bags" -> point.bags.toDouble()
-                "kg" -> point.kilograms
-                else -> point.kilograms / 1000.0
-            }
-        }
-    }
-    val maximum = (values.maxOrNull() ?: 0.0).coerceAtLeast(1.0)
-    val average = if (values.isEmpty()) 0.0 else values.average()
-    val from = rangeStart ?: orders.minOfOrNull { it.orderDate }
-    val to = rangeEnd ?: orders.maxOfOrNull { it.orderDate }
-    val rangeLabel = if (from == null || to == null) "No order dates available" else "$from to $to"
-    val unitLabel = if (selectedUnit == "MT") "metric tonnes" else selectedUnit
-    val gridColor = MaterialTheme.colorScheme.outlineVariant
-    val barColor = MaterialTheme.colorScheme.primary
-    val averageColor = MaterialTheme.colorScheme.tertiary
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("Data Graph", style = MaterialTheme.typography.headlineSmall)
-        Text("Order quantity by grain over time", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        ElevatedCard(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Time range", style = MaterialTheme.typography.labelLarge)
-                Text(rangeLabel, style = MaterialTheme.typography.bodyMedium)
-                Text("Grain", style = MaterialTheme.typography.labelLarge)
-                Box {
-                    OutlinedButton(onClick = { grainMenu = true }, enabled = grains.isNotEmpty()) {
-                        Text(selectedGrain.ifBlank { "Select grain" })
-                        Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                    }
-                    DropdownMenu(expanded = grainMenu, onDismissRequest = { grainMenu = false }) {
-                        grains.forEach { grain ->
-                            DropdownMenuItem(text = { Text(grain) }, onClick = { selectedGrain = grain; grainMenu = false })
-                        }
-                    }
-                }
-                Text("Quantity scale", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Bags", "kg", "MT").forEach { unit ->
-                        FilterChip(selected = selectedUnit == unit, onClick = { selectedUnit = unit }, label = { Text(unit) })
-                    }
-                }
-                HorizontalDivider()
-                if (points.isEmpty()) {
-                    Text("No orders for this grain in the selected time range.", style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    Text("Quantity ordered", style = MaterialTheme.typography.titleMedium)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("0", style = MaterialTheme.typography.labelSmall)
-                        Text("%.2f".format(Locale.US, maximum), style = MaterialTheme.typography.labelSmall)
-                    }
-                    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(190.dp)) {
-                        val left = 2.dp.toPx()
-                        val right = size.width - 2.dp.toPx()
-                        val top = 8.dp.toPx()
-                        val bottom = size.height - 8.dp.toPx()
-                        for (line in 0..4) {
-                            val y = top + (bottom - top) * line / 4f
-                            drawLine(gridColor, androidx.compose.ui.geometry.Offset(left, y), androidx.compose.ui.geometry.Offset(right, y), strokeWidth = 1.dp.toPx())
-                        }
-                        val slot = (right - left) / points.size.coerceAtLeast(1)
-                        values.forEachIndexed { index, value ->
-                            val fraction = (value / maximum).toFloat().coerceIn(0f, 1f)
-                            val barHeight = (bottom - top) * fraction
-                            val barWidth = slot * 0.58f
-                            val x = left + slot * index + (slot - barWidth) / 2f
-                            drawRect(barColor, topLeft = androidx.compose.ui.geometry.Offset(x, bottom - barHeight), size = androidx.compose.ui.geometry.Size(barWidth, barHeight))
-                        }
-                        val avgY = bottom - ((average / maximum).toFloat().coerceIn(0f, 1f) * (bottom - top))
-                        drawLine(averageColor, androidx.compose.ui.geometry.Offset(left, avgY), androidx.compose.ui.geometry.Offset(right, avgY), strokeWidth = 2.dp.toPx())
-                    }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                        points.forEach { point ->
-                            Text(point.label, modifier = Modifier.width(52.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                    Text("Average per time interval: ${"%.2f".format(Locale.US, average)} $unitLabel", style = MaterialTheme.typography.bodySmall)
-                    Text("Total: ${"%.2f".format(Locale.US, values.sum())} $unitLabel • ${points.sumOf { it.bags }} bags", style = MaterialTheme.typography.titleSmall)
-                    Text("Bars show the quantity ordered in each interval. The horizontal line shows the average.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
-}
-// END OPTIONAL DATA GRAPH
 
 @Composable
 fun PaymentsScreen(orders: List<OrderEntity>, entries: List<PaymentEntity>) {
