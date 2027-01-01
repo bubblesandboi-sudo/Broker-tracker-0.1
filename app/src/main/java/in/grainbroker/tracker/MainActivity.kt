@@ -1292,8 +1292,6 @@ fun Metric(label: String, value: String) {
     }
 }
 
-@Composable
-
 /* OPTIONAL FEATURE: DATA GRAPH
  * This complete block (data class, aggregation helpers and screen) is self-contained.
  * Remove it together with its navigation item and tab == 4 route to remove the feature.
